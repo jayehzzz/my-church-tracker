@@ -11,6 +11,7 @@
 -->
 
 <script>
+    import MonthlySummaryExport from './MonthlySummaryExport.svelte';
     import MetricComparison from "$lib/components/charts/MetricComparison.svelte";
     import { reportMetricGroups } from "$lib/utils/reportDrilldown.js";
     import ReportDrilldown from "$lib/components/drilldown/ReportDrilldown.svelte";
@@ -319,6 +320,7 @@
                 <KPICard title="Prayer Hours" onclick={() => inspect('prayerHours')} value={summaryKPIs().prayerHours} format="decimal" icon="clock" suffix="hrs" description={$dateRange.label} trend={null} />
                 <KPICard title="Visits Completed" onclick={() => inspect('careCompleted')} value={summaryKPIs().visitsCompleted} icon="home" variant="success" description={$dateRange.label} trend={null} />
             </div>
+            <MonthlySummaryExport range={$dateRange} />
         </section>
 
         <section aria-labelledby="report-exports-heading" class="mb-8">
