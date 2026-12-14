@@ -1,11 +1,14 @@
 # ⛪ My Church Tracker
 
+[![Verify](https://github.com/jayehzzz/my-church-tracker/actions/workflows/verify.yml/badge.svg)](https://github.com/jayehzzz/my-church-tracker/actions/workflows/verify.yml)
 ![SvelteKit](https://img.shields.io/badge/SvelteKit-FF3E00?style=for-the-badge&logo=svelte&logoColor=white)
 ![TailwindCSS](https://img.shields.io/badge/Tailwind_CSS-38B2AC?style=for-the-badge&logo=tailwind-css&logoColor=white)
 ![Convex](https://img.shields.io/badge/Convex-EF4823?style=for-the-badge&logo=convex&logoColor=white)
-![License](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge)](LICENSE)
 
-> **A modern, data-driven dashboard for tracking church health, member engagement, and community impact.**
+> **An open-source, data-driven church operations dashboard for tracking service attendance, first-time guests, pastoral follow-up, and community care.**
+
+[Getting Started](#-getting-started) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [License](LICENSE)
 
 ---
 
@@ -29,7 +32,7 @@ Gone are the days of clunky spreadsheets. This tracker provides real-time insigh
 
 ### 🎨 **Premium UX/UI**
 *   **Dark Mode Native:** Designed for focus and visual comfort.
-*   **Smooth Animations:** Fluid transitions and interactive charts using Recharts and Framer Motion concepts.
+*   **Smooth UI & Custom Charts:** Lightweight transitions and purpose-built SVG charts with interactive period drill-downs.
 *   **Mobile Responsive:** Fully functional on tablets and desktops.
 
 ---
@@ -43,6 +46,8 @@ This project leverages the bleeding edge of web development:
 *   **Charts:** Custom SVG chart components
 *   **Icons:** [Lucide Icons](https://lucide.dev/)
 *   **Backend:** [Convex](https://www.convex.dev/)
+*   **Authentication:** [Auth0](https://auth0.com/) with role-scoped access checks in `convex/access.ts`
+*   **Testing & CI:** Vitest (frontend + `convex-test` backend), Playwright E2E, and GitHub Actions ([verify.yml](.github/workflows/verify.yml))
 
 ---
 
@@ -87,9 +92,13 @@ Visit `http://localhost:5173` in your browser to see the app running!
 
 ### Checks and release workflow
 
-Run the frontend unit suite and production build with `npm run test:unit` and
-`npm run build`. For Convex changes also run `npm run test:backend` and
-`npm run check:backend`. Preview deployments use an isolated staging Convex
+Run the full verification suite (frontend unit tests, Convex backend tests, backend TypeScript check, and production build) with:
+
+```bash
+npm run verify
+```
+
+For end-to-end browser workflows, run `npm run test:e2e`. Preview deployments use an isolated staging Convex
 deployment; production release requires separately configured Vercel and Convex
 production environments. Local development never deploys or releases production.
 
@@ -115,30 +124,38 @@ deployment.
 ## 📂 Project Structure
 
 ```bash
+convex/               # Convex schema, queries, mutations, crons, access control, and backend tests
 src/
 ├── lib/
-│   ├── components/   # Reusable UI components (Charts, Cards, Filters)
+│   ├── components/   # Reusable UI components (Charts, Cards, Filters, Modals)
 │   ├── services/     # Data fetching and business logic
 │   └── stores/       # Global state management
 ├── routes/
-│   ├── people/       # Directory & Profile pages
-│   ├── services/     # Service tracking dashboard
-│   ├── evangelism/   # Outreach & salvation stats
-│   └── matches/      # Visitation & Care
-└── app.css           # Global styles & Design Tokens
+│   ├── people/       # Directory & member profile pages
+│   ├── services/     # Service attendance & first-timer tracking
+│   ├── evangelism/   # Outreach & salvation metrics
+│   ├── visitation/   # Pastoral care visits & follow-ups
+│   ├── meetings/     # Recurring meetings & attendance
+│   ├── my-bacenta/   # Leader workspace & group follow-up
+│   ├── pipeline/     # Follow-up & guest pipeline
+│   ├── reports/      # Attendance and ministry summaries
+│   ├── development/  # Discipleship & growth tracking
+│   ├── memories/     # Service photo memories
+│   └── access/       # Role & access management
+└── app.css           # Global styles & design tokens
 ```
 
 ---
 
-## 🤝 Contributing
+## 🤝 Contributing & Security
 
-Contributions are welcome! Please feel free to submit a Pull Request.
+Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) for local demo setup, privacy rules, and required CI checks (`npm run verify`).
 
-1.  Fork the Project
-2.  Create your Feature Branch (`git checkout -b feature/AmazingFeature`)
-3.  Commit your Changes (`git commit -m 'Add some AmazingFeature'`)
-4.  Push to the Branch (`git push origin feature/AmazingFeature`)
-5.  Open a Pull Request
+To report a security issue privately, see [SECURITY.md](SECURITY.md).
+
+## 📄 License
+
+This project is licensed under the [MIT License](LICENSE).
 
 ---
 
