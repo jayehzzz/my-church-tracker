@@ -10,7 +10,7 @@
   import PageHeader from "$lib/components/shared/PageHeader.svelte";
   import FilterBar from "$lib/components/filters/FilterBar.svelte";
   import MultiSelectFilter from "$lib/components/filters/MultiSelectFilter.svelte";
-  import { DataTable, Modal, Button } from "$lib/components/ui";
+  import { DataTable, Button } from "$lib/components/ui";
   import EvangelismContactForm from "$lib/components/forms/EvangelismContactForm.svelte";
   import EvangelismDetailModal from "$lib/components/evangelism/EvangelismDetailModal.svelte";
   import EvangelismInsights from "$lib/components/evangelism/EvangelismInsights.svelte";
@@ -57,7 +57,6 @@
 
   let isFormOpen = $state(false);
   let isDetailModalOpen = $state(false);
-  let isDeleteModalOpen = $state(false);
   let isInviterPopupOpen = $state(false);
   let selectedContact = $state(null);
   let selectedInviter = $state(null);
@@ -65,7 +64,6 @@
   let returnedInviterOpen = false;
   let contactProfile = $state(null);
   let profileLoading = $state(false);
-  let deleting = $state(false);
   let showExtraColumns = $state(false);
 
   const responseOptions = [
@@ -287,24 +285,6 @@
     return result;
   }
 
-  async function handleConfirmDelete() {
-    if (!selectedContact) return;
-    deleting = true;
-    try {
-      const evangelismService = await import("$lib/services/evangelismService");
-      const id = contactId(selectedContact);
-      const result = await evangelismService.remove(id);
-      if (result.error) throw result.error;
-      contacts = contacts.filter((contact) => String(contactId(contact)) !== String(id));
-      isDeleteModalOpen = false;
-      selectedContact = null;
-    } catch (deleteError) {
-      console.error("Error deleting contact:", deleteError);
-    } finally {
-      deleting = false;
-    }
-  }
-
   function openInviter(inviter) {
     selectedInviter = people.find((person) => String(contactId(person)) === String(inviter.id)) || null;
     isInviterPopupOpen = Boolean(selectedInviter);
@@ -466,20 +446,6 @@
 
 <EvangelismContactForm bind:isOpen={isFormOpen} contact={selectedContact} onsave={handleSave} />
 
-<Modal bind:isOpen={isDeleteModalOpen} title="Delete contact" size="sm" zIndex={60} tone="destructive">
-  <div class="text-center">
-    <div class="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10 text-destructive">
-      <svg class="h-6 w-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M12 9v2m0 4h.01M10.3 3.8L2.6 17.1A2 2 0 004.3 20h15.4a2 2 0 001.7-2.9L13.7 3.8a2 2 0 00-3.4 0z" /></svg>
-    </div>
-    <p class="text-foreground">Delete <strong>{personName(selectedContact, "this contact")}</strong>?</p>
-    <p class="mt-2 text-sm text-muted-foreground">Their outreach record will be permanently removed.</p>
-  </div>
-  {#snippet footer()}
-    <Button variant="secondary" onclick={() => isDeleteModalOpen = false} disabled={deleting}>Cancel</Button>
-    <Button variant="danger" onclick={handleConfirmDelete} loading={deleting}>Delete contact</Button>
-  {/snippet}
-</Modal>
-
 <EvangelismDetailModal
   bind:isOpen={isDetailModalOpen}
   contact={selectedContact}
@@ -490,5 +456,4 @@
   onProfile={saveOutreachReturn}
   onOpenCrm={() => goto("/pipeline")}
   onEdit={handleEditContact}
-  onDelete={(contact) => { selectedContact = contact; isDeleteModalOpen = true; }}
 />

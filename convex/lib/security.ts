@@ -42,6 +42,8 @@ const givingKeys = new Set([
   "is_tither", "gave_tithe", "tithers_count", "unnamed_tithers_count", "tithing",
 ]);
 const careKeys = new Set([
+  "note", "commitmentNote", "confirmation_note", "resolution_note", "response_note", "response_note_at",
+  "change_reason", "absence_reason", "absenceReason",
   "discipleship_reviews", "notes", "reason", "pause_reason", "description", "nextReason", "closeReason",
 ]);
 function hasRestrictedInput(value: unknown, keys: Set<string>): boolean {
@@ -63,7 +65,7 @@ export const redactConfidential = (value: any) => redactRestricted(value, new Se
 // Unlisted mutations require an administrator. Leaders cannot assign their own
 // scope, delete people, run global reconciliation, or change account permissions.
 const leaderMutations = new Set([
-  "people:addDiscipleshipReview", "people:update", "evangelism:create", "evangelism:update", "evangelism:markAsJoinedChurch", "evangelism:markAsConverted",
+  "people:addDiscipleshipReview", "people:update", "evangelism:create", "evangelism:update",
   "people:createGrowthAgreement", "people:reviewGrowthAgreement",
   "crm:createTask", "crm:completeTask", "crm:moveToLater", "crm:recordCommitment",
   "crm:resolveCommitment", "crm:setAttendancePlan", "crm:recordSundayResponse", "crm:updateMissedSundayReason",
@@ -110,10 +112,15 @@ async function securedContext(ctx: QueryCtx | MutationCtx, user: Doc<"crm_users"
     modify: async (_: unknown, doc: any) => canRecord(doc) && ownAction(doc),
     insert: async (_: unknown, doc: any) => canRecord(doc) && ownAction(doc) };
   const adminOnly = { read: async () => admin, modify: async () => admin, insert: async () => admin };
-  const rules: Rules<unknown, DataModel> = {
+  const deny = { read: async () => false, modify: async () => false, insert: async () => false };
+  // A new table must explicitly choose a policy before the backend type-checks.
+  const rules: Required<Rules<unknown, DataModel>> = {
+    crm_users: deny, access_requests: deny, security_audit: deny,
+    memory_albums: deny, memory_media: deny,
     people: {
       read: async (_, doc) => canPerson(doc._id),
-      modify: async (_, doc) => admin || assigned.has(doc._id) || programmePeople.has(String(doc._id)),
+      modify: async (_, doc) => admin || ((doc._id !== user.person_id || meetingAttendanceWrite) &&
+        (assigned.has(doc._id) || programmePeople.has(String(doc._id)))),
       insert: async () => admin || outreachCreate,
     },
     follow_up_assignments: { ...adminOnly, read: linked.read,
@@ -172,7 +179,6 @@ async function securedContext(ctx: QueryCtx | MutationCtx, user: Doc<"crm_users"
     church_import_rows: adminOnly,
     historical_import_notes: adminOnly,
     activities: adminOnly, service_photos: adminOnly, record_recovery: adminOnly,
-    // Accounts and security events are accessible only through dedicated APIs.
   };
   const config = { defaultPolicy: "deny" as const };
   if (!write) return { ...ctx, db: wrapDatabaseReader({}, ctx.db, rules, config) };
@@ -191,6 +197,12 @@ async function securedContext(ctx: QueryCtx | MutationCtx, user: Doc<"crm_users"
         const old: any = operation === "insert" ? null : await rawDb.get(args[0]);
         const payload = operation === "delete" ? undefined : { ...args[1] };
         if (payload) {
+          // A status-only update from a redacted form must not clear a note
+          // that the worker could not see. Resolution changes have their own history.
+          if (!user.can_view_confidential && operation === "patch" && old) {
+            if (payload.confirmation_note === undefined && old.confirmation_note !== undefined) delete payload.confirmation_note;
+            if (payload.notes === undefined && old.notes !== undefined) delete payload.notes;
+          }
           // Legacy person-based fields remain for compatibility; the audit user
           // below is the authoritative actor even if no person is linked.
           for (const key of ["created_by_id", "assigned_by_id", "completed_by_id"]) {
@@ -204,8 +216,27 @@ async function securedContext(ctx: QueryCtx | MutationCtx, user: Doc<"crm_users"
             for (const key of ["leader_id", "visited_by_id"]) {
               if (key in payload && payload[key] !== user.person_id) forbidden();
             }
-            for (const key of ["role", "church_role", "leader_id", "invited_by_id"]) {
-              if (old?.first_name !== undefined && key in payload && payload[key] !== old[key]) forbidden();
+            if (old && rawDb.normalizeId("people", old._id)) {
+              // Test the resulting values, including explicit clears and aliases
+              // translated by Evangelism. A roster never grants self-edit rights.
+              if (old._id === user.person_id) {
+                // Completing a meeting also recomputes attendance for leaders
+                // on its roster. Allow only that server-derived patch.
+                const derivedFields = ["first_visit_date", "member_status", "pipeline_stage", "warmth_score",
+                  "attendance_milestones", "promises_kept", "updated_at"];
+                if (!meetingAttendanceWrite || operation !== "patch" ||
+                  Object.keys(payload).some(key => !derivedFields.includes(key))) forbidden();
+              }
+              const person = operation === "replace" ? payload : next;
+              for (const key of ["role", "church_role", "source_church_role", "leader_id", "invited_by_id",
+                "collected_by_id", "membership_date", "is_baptised", "completed_schools", "merged_into_id"]) {
+                if (JSON.stringify(person[key]) !== JSON.stringify(old[key])) forbidden();
+              }
+              if (old.contact_category === "do_not_contact" && person.contact_category !== old.contact_category) forbidden();
+              // Only attendance reconciliation derives first visits and guest status.
+              if (!meetingAttendanceWrite && person.first_visit_date !== old.first_visit_date) forbidden();
+              if (person.member_status !== old.member_status &&
+                !(meetingAttendanceWrite && old.member_status === "contact" && person.member_status === "guest")) forbidden();
             }
           }
           args[1] = payload;
@@ -289,7 +320,7 @@ function authenticateBuilder(builder: any, name: string, write: boolean) {
         for (const field of ["assigned_leader_id", "collected_by_id", "invited_by_id"]) {
           if (args[field] && args[field] !== user.person_id) forbidden();
         }
-        if (args.converted || args.conversion_date) forbidden();
+        if (args.converted || args.conversion_date || args.attended_church || args.first_visit_date) forbidden();
         args.assigned_leader_id = user.person_id;
         args.collected_by_id = user.person_id;
       }

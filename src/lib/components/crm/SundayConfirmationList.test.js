@@ -10,7 +10,7 @@ const rows = [
 describe('Sunday responsibility list', () => {
   it('shows responses and owner assignment gaps, and filters people who still need contact', async () => {
     const onAssignments = vi.fn();
-    const { getByText, getByRole, queryByRole } = render(SundayConfirmationList, { rows, serviceDate: '2026-10-04', canDelegate: true, onAssignments });
+    const { getByText, getByRole, queryByRole } = render(SundayConfirmationList, { confidential: true, rows, serviceDate: '2026-10-04', canDelegate: true, onAssignments });
     expect(getByText('Not contacted: 2')).toBeDefined();
     expect(getByText('Maybe: 1')).toBeDefined();
     expect(getByText('Needs assignment: 1')).toBeDefined();
@@ -22,7 +22,7 @@ describe('Sunday responsibility list', () => {
   });
   it('records a dated Maybe with a note, retains save errors and offers history/correction separately', async () => {
     const onRespond = vi.fn().mockResolvedValueOnce({ error: new Error('Assignment changed. Reload.') }).mockResolvedValueOnce({ error: null });
-    const { getByRole, getByText, queryByRole } = render(SundayConfirmationList, { rows, serviceDate: '2026-10-04', onRespond });
+    const { getByRole, getByText, queryByRole } = render(SundayConfirmationList, { confidential: true, rows, serviceDate: '2026-10-04', onRespond });
     await fireEvent.click(getByRole('button', { name: 'Record response for Ama Member' }));
     await fireEvent.change(getByRole('combobox', { name: 'Response' }), { target: { value: 'maybe' } });
     await fireEvent.input(getByRole('textbox', { name: 'Note or reason (optional)' }), { target: { value: 'May be working' } });
@@ -43,4 +43,14 @@ describe('Sunday responsibility list', () => {
     expect(getByText(/Actual result: Attended/)).toBeDefined();
     expect(getByText('Asked not to be contacted.')).toBeDefined();
   });
+});
+
+it('keeps response recording available without exposing confidential notes', async () => {
+  const onRespond = vi.fn().mockResolvedValue({});
+  const view = render(SundayConfirmationList, { rows, serviceDate: '2026-10-04', onRespond });
+  expect(view.queryByText(/Checking transport/)).toBeNull();
+  await fireEvent.click(view.getByRole('button', { name: 'Record response for Ama Member' }));
+  expect(view.queryByRole('textbox', { name: 'Note or reason (optional)' })).toBeNull();
+  await fireEvent.click(view.getByRole('button', { name: 'Save response' }));
+  expect(onRespond).toHaveBeenCalledWith(rows[0], 'yes', '');
 });

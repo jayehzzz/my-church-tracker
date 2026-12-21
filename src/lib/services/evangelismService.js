@@ -123,23 +123,6 @@ export async function update(id, contactData) {
   }
 }
 
-export async function remove(id) {
-  const client = getClient();
-  if (!client) {
-    if (!isDemoMode()) return { error: unavailableError() };
-    const index = mockEvangelismContacts.findIndex(c => c.id === id);
-    if (index !== -1) mockEvangelismContacts.splice(index, 1);
-    return { error: null };
-  }
-
-  try {
-    await client.mutation(api.evangelism.remove, { id });
-    return { error: null };
-  } catch (error) {
-    return { error };
-  }
-}
-
 export async function getByResponse(response) {
   const client = getClient();
   if (!client) {

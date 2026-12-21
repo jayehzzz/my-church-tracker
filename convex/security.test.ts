@@ -124,6 +124,8 @@ describe("public backend boundaries", () => {
     await expect(as("leader").mutation(api.evangelism.create, { ...input, assigned_leader_id: ids.otherLeader })).rejects.toThrow(/FORBIDDEN/);
     await expect(as("leader").mutation(api.evangelism.create, { ...input, collected_by_id: ids.otherLeader })).rejects.toThrow(/FORBIDDEN/);
     await expect(as("leader").mutation(api.evangelism.create, { ...input, converted: true })).rejects.toThrow(/FORBIDDEN/);
+    await expect(as("leader").mutation(api.evangelism.create, { ...input, first_visit_date: "2026-09-05" })).rejects.toThrow(/FORBIDDEN/);
+    await expect(as("leader").mutation(api.evangelism.create, { ...input, attended_church: true })).rejects.toThrow(/FORBIDDEN/);
     await expect(as("leader").mutation(api.crm.assignContact, { personId: ids.outside, assignedLeaderId: ids.leaderPerson })).rejects.toThrow(/FORBIDDEN/);
     const quiet = await as("leader").mutation(api.evangelism.create, { ...input, response: "do_not_contact" });
     expect(await as("leader").query(api.evangelism.getById, { id: quiet!._id })).not.toBeNull();
@@ -306,5 +308,82 @@ describe("maintenance safeguards", () => {
     expect(result.tables.sort()).toEqual(Object.keys(schema.tables).sort());
     expect(result.deleted).toBeGreaterThan(10);
     await t.run(async ctx => { for (const table of result.tables) expect(await ctx.db.query(table).collect()).toEqual([]); });
+  });
+});
+
+describe("Church Tracker permission regressions", () => {
+  it("only accepts people as leaders and safely reads older meeting links", async () => {
+    const { as, t, ids } = await fixture();
+    const admin = as("admin");
+    const meeting = { meeting_type: "other", meeting_date: "2026-09-05", leader_id: ids.leaderPerson };
+    const valid = await admin.mutation(api.meetings.create, meeting);
+    expect((await admin.query(api.meetings.getById, { id: valid!._id })).leader._id).toBe(ids.leaderPerson);
+    const wrongTable = ids.users.owner;
+    await expect(admin.mutation(api.meetings.create, { ...meeting, leader_id: wrongTable })).rejects.toThrow();
+    await expect(admin.mutation(api.meetings.update, { id: valid!._id, leader_id: wrongTable })).rejects.toThrow();
+    await expect(admin.mutation(api.meetings.record, { ...meeting, leader_id: wrongTable, attendanceData: [], markComplete: false })).rejects.toThrow();
+    await expect(admin.mutation(api.people.update, { id: ids.assigned, leader_id: wrongTable })).rejects.toThrow();
+    expect(await t.run(ctx => ctx.db.query("meetings").collect())).toHaveLength(1);
+    await t.run(ctx => ctx.db.patch(valid!._id, { leader_id: wrongTable }));
+    const [legacy] = await admin.query(api.meetings.getAll, {});
+    expect(legacy.leader).toBeNull();
+    expect(legacy.leaders).toEqual([]);
+    expect(JSON.stringify(legacy)).not.toContain("external_auth_id");
+  });
+
+  it("has one guarded deletion path for people and outreach contacts", async () => {
+    const { t, as, ids } = await fixture();
+    expect(await import("./evangelism")).not.toHaveProperty("remove");
+    await expect(as("admin").mutation(api.people.remove, { id: ids.outside })).rejects.toThrow(/FORBIDDEN/);
+    await expect(as("owner").mutation(api.people.remove, { id: ids.assigned })).rejects.toThrow(/recorded history/);
+    await expect(as("owner").mutation(api.people.remove, { id: ids.ownerPerson })).rejects.toThrow(/UNLINK_ACCOUNT/);
+    expect(await t.run(ctx => ctx.db.get(ids.assigned))).not.toBeNull();
+  });
+
+  it("keeps membership, milestones, attribution and no-contact decisions protected across forms", async () => {
+    const { t, as, ids } = await fixture();
+    const id = ids.assigned;
+    await t.run(ctx => ctx.db.patch(id, { contact_category: "do_not_contact", collected_by_id: ids.otherLeader,
+      first_visit_date: "2026-08-01", completed_schools: ["First"] }));
+    const before = await t.run(ctx => ctx.db.get(id));
+    for (const edit of [
+      { member_status: "archived" }, { member_status: "leader" }, { member_status: "member" },
+      { contact_category: "responsive" }, { membership_date: "2026-09-01" }, { is_baptised: true },
+      { collected_by_id: ids.leaderPerson }, { clear_fields: ["contact_category"] },
+      { clear_fields: ["first_visit_date"] }, { clear_fields: ["completed_schools"] },
+    ]) await expect(as("leader").mutation(api.people.update, { id, ...edit })).rejects.toThrow(/FORBIDDEN/);
+    await expect(as("pastoral").mutation(api.evangelism.update, { id, response: "responsive" })).rejects.toThrow(/FORBIDDEN/);
+    await expect(as("leader").mutation(api.evangelism.update, { id, collected_by_id: null })).rejects.toThrow(/FORBIDDEN/);
+    await expect(as("leader").mutation(api.evangelism.markAsJoinedChurch, { id })).rejects.toThrow(/FORBIDDEN/);
+    await expect(as("leader").mutation(api.evangelism.markAsConverted, { id })).rejects.toThrow(/FORBIDDEN/);
+    expect(await t.run(ctx => ctx.db.get(id))).toEqual(before);
+    await as("admin").mutation(api.people.update, { id, member_status: "member" });
+    expect((await t.run(ctx => ctx.db.get(id)))?.member_status).toBe("member");
+  });
+
+  it("separates call notes from commitments and redacts legacy copies in every workspace", async () => {
+    const { as, ids, t } = await fixture();
+    const serviceDate = "2026-09-06";
+    const call = { taskId: ids.task, outcome: "positive_conversation", skipAutomaticNextTask: true,
+      attendanceResponse: "yes" as const, gatheringDate: serviceDate, gatheringType: "sunday_service" as const };
+    await expect(as("leader").mutation(api.crm.completeTask, { ...call, commitmentNote: "Private" })).rejects.toThrow(/FORBIDDEN/);
+    const result = await as("pastoral").mutation(api.crm.completeTask, { ...call, notes: "Private call" });
+    expect(JSON.stringify(result.commitment)).not.toContain("Private call");
+    const id = result.commitment!._id;
+    await t.run(ctx => ctx.db.patch(id, { confirmation_note: "Private confirmation", resolution_note: "Private reason",
+      history: [{ at: now, action: "confirmed", leader_id: ids.leaderPerson, note: "Private history" }] }));
+    for (const name of ["admin", "leader"]) {
+      const data = await as(name).query(api.crm.getDashboard, { serviceDate });
+      const profile = await as(name).query(api.crm.getContactProfile, { personId: ids.assigned });
+      const sunday = await as(name).query(api.crm.getSundayCommitments, {});
+      expect(sunday[0]._id).toBe(id);
+      expect(JSON.stringify([data, profile, sunday])).not.toContain("Private");
+    }
+    const workspace = await as("leader").query(api.meetingPrograms.getLeaderWorkspace, {});
+    expect(workspace.commitments[0]._id).toBe(id);
+    expect(JSON.stringify(workspace)).not.toContain("Private");
+    const profile = await as("pastoral").query(api.crm.getContactProfile, { personId: ids.assigned });
+    expect(JSON.stringify(profile)).toContain("Private call");
+    expect(JSON.stringify(profile)).toContain("Private history");
   });
 });

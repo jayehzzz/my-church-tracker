@@ -65,6 +65,9 @@ it('does not display or submit giving and private notes for a restricted leader'
   const payload = peopleService.update.mock.calls[0][1];
   expect(payload).not.toHaveProperty('is_tither');
   expect(payload).not.toHaveProperty('notes');
+  for (const field of ['member_status', 'membership_date', 'role', 'church_role', 'is_baptised', 'completed_schools']) {
+    expect(payload).not.toHaveProperty(field);
+  }
 });
 
 it('lets a care-enabled leader record notes without exposing giving', async () => {

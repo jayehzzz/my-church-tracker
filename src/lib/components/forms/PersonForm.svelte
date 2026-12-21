@@ -11,6 +11,7 @@
 
 <script>
   import { session } from "$lib/auth/session.js";
+  const restrictedLeader = $derived($session.user?.role === "leader");
   const confidential = $derived($session.status === "demo" || $session.user?.canViewConfidential === true);
   const giving = $derived($session.status === "demo" || $session.user?.canViewGiving === true);
   import { untrack } from "svelte";
@@ -410,6 +411,10 @@
             ? { lat: "", lng: "" }
             : {}),
       };
+      if (restrictedLeader) {
+        // Do not send form defaults for fields the worker cannot change.
+        for (const field of ["member_status", "membership_date", "church_role", "role", "is_baptised", "completed_schools"]) delete payload[field];
+      }
       if (!giving) delete payload.is_tither;
       if (!confidential) delete payload.notes;
       if (mode === "edit") {
@@ -711,14 +716,14 @@
           label="Church status"
           bind:value={formData.member_status}
           options={statusOptions}
-          disabled={saving}
+          disabled={saving || restrictedLeader}
         />
         {#if formData.member_status === "member" || formData.member_status === "leader"}
           <Input
             label="Membership Date"
             type="date"
             bind:value={formData.membership_date}
-            disabled={saving}
+            disabled={saving || restrictedLeader}
           />
         {/if}
       </div>
@@ -733,14 +738,14 @@
           label="Basonta Membership"
           bind:value={formData.church_role}
           options={churchRoleOptions}
-          disabled={saving}
+          disabled={saving || restrictedLeader}
         />
         {#if isLeaderStatus}
           <SearchableSelect
             label="Leadership Role"
             bind:value={formData.role}
             options={roleOptions}
-            disabled={saving}
+            disabled={saving || restrictedLeader}
           />
         {/if}
       </div>
@@ -808,7 +813,7 @@
           <input
             type="checkbox"
             bind:checked={formData.is_baptised}
-            disabled={saving}
+            disabled={saving || restrictedLeader}
             class="h-4 w-4 rounded border-border text-primary focus:ring-primary"
           />
         </label>
@@ -852,7 +857,7 @@
                 ];
               }
             }}
-            disabled={saving}
+            disabled={saving || restrictedLeader}
             class="flex items-center justify-between gap-3 rounded-lg border px-4 py-3 text-left text-sm transition-colors
                    {formData.completed_schools.includes(school.value)
               ? 'border-primary/60 bg-primary/10 text-foreground'

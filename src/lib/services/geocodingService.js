@@ -1,9 +1,20 @@
-import { browser } from "$app/environment";
-
 const DEFAULT_ENDPOINT = "https://nominatim.openstreetmap.org/search";
 const DEFAULT_FUZZY_ENDPOINT = "https://photon.komoot.io/api/";
-const CACHE_PREFIX = "church-tracker:geocode:v1:";
-const CACHE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+// Addresses and coordinates live only in this tab and this session.
+let locations = new Map();
+
+export function clearGeocodingCache() {
+  locations = new Map();
+  // Remove entries from older releases, without touching unrelated preferences.
+  try {
+    const storage = window.localStorage;
+    for (let i = storage.length - 1; i >= 0; i--) {
+      const key = storage.key(i);
+      if (key?.startsWith("church-tracker:geocode:")) storage.removeItem(key);
+    }
+  } catch { /* Storage can be disabled. Sign-out must still complete. */ }
+}
+
 const DEFAULT_MIN_INTERVAL_MS = 1100;
 
 let requestChain = Promise.resolve();
@@ -201,43 +212,15 @@ function fuzzyCandidateScore(candidate, query) {
   return score;
 }
 
-function safeStorage(storage) {
-  if (storage !== undefined) return storage;
-  if (!browser) return null;
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
-function readCache(storage, key) {
-  if (!storage) return null;
-  try {
-    const cached = JSON.parse(storage.getItem(key) || "null");
-    if (!cached || Date.now() - cached.savedAt > CACHE_TTL_MS) return null;
-    if (!Number.isFinite(cached.lat) || !Number.isFinite(cached.lng)) return null;
-    return { lat: cached.lat, lng: cached.lng };
-  } catch {
-    return null;
-  }
-}
-
-function writeCache(storage, key, location) {
-  if (!storage) return;
-  try {
-    storage.setItem(key, JSON.stringify({ ...location, savedAt: Date.now() }));
-  } catch {
-    // Mapping must still work when browser storage is unavailable.
-  }
-}
-
 function scheduleRequest(task, minIntervalMs) {
+  const session = locations;
   const scheduled = requestChain.then(async () => {
     const delay = Math.max(0, nextRequestAt - Date.now());
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
     try {
-      return await task();
+      if (session !== locations) return null;
+      const result = await task();
+      return session === locations ? result : null;
     } finally {
       nextRequestAt = Date.now() + minIntervalMs;
     }
@@ -264,7 +247,8 @@ export async function searchAddressCandidates(query, options = {}) {
   const minIntervalMs = options.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
   const limit = Math.min(Math.max(Number(options.limit) || 6, 1), 8);
 
-  return scheduleRequest(async () => {
+  const session = locations;
+  return (await scheduleRequest(async () => {
     const url = new URL(endpoint);
     url.searchParams.set("format", "jsonv2");
     url.searchParams.set("addressdetails", "1");
@@ -282,6 +266,7 @@ export async function searchAddressCandidates(query, options = {}) {
     const houseNumber = requestedHouseNumber(normalized);
     const hasVerifiedHouse = exactCandidates.some((candidate) => candidate.houseNumberVerified);
     const shouldTryFuzzy = exactCandidates.length === 0 || (houseNumber && !hasVerifiedHouse);
+    if (session !== locations) return [];
     if (!shouldTryFuzzy) return uniqueCandidates(exactCandidates).slice(0, limit);
 
     try {
@@ -302,11 +287,11 @@ export async function searchAddressCandidates(query, options = {}) {
     } catch {
       return uniqueCandidates(exactCandidates).slice(0, limit);
     }
-  }, minIntervalMs);
+  }, minIntervalMs)) ?? [];
 }
 
 /**
- * Resolve a written address to map coordinates. Results are cached locally and
+ * Resolve a written address to map coordinates. Results are cached in memory and
  * requests are serialized so the default public geocoder is not flooded when
  * a directory contains several addresses without saved coordinates.
  */
@@ -314,10 +299,9 @@ export async function geocodeAddress(address, options = {}) {
   const normalized = normalizeGeocodingAddress(address);
   if (!normalized) return null;
 
-  const storage = safeStorage(options.storage);
-  const cacheKey = `${CACHE_PREFIX}${normalized.toLowerCase()}`;
-  const cached = readCache(storage, cacheKey);
-  if (cached) return cached;
+  const cache = locations;
+  const cacheKey = normalized.toLowerCase();
+  if (cache.has(cacheKey)) return cache.get(cacheKey);
 
   const fetchImpl = options.fetchImpl || fetch;
   const endpoint = options.endpoint || import.meta.env?.VITE_GEOCODER_URL || DEFAULT_ENDPOINT;
@@ -345,6 +329,6 @@ export async function geocodeAddress(address, options = {}) {
     return { lat, lng };
   }, minIntervalMs);
 
-  if (location) writeCache(storage, cacheKey, location);
+  if (location && cache === locations) cache.set(cacheKey, location);
   return location;
 }

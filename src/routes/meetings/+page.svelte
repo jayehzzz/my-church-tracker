@@ -83,6 +83,7 @@
   let isDeleteModalOpen = $state(false);
   let deleting = $state(false);
   let hasLoaded = $state(false);
+  const confidential = $derived($session.status === "demo" || $session.user?.canViewConfidential === true);
   const isAdmin = $derived(["owner", "admin", "demo"].includes($session.user?.role));
 
   const filteredMeetings = $derived(() => {
@@ -1052,7 +1053,7 @@
     {meetings}
     {initialProgramId}
     {initialOneOff}
-    canRecordNotes={$session.user?.canViewConfidential || isAdmin}
+    canRecordNotes={confidential}
     canRecordOneOff={isAdmin}
     onsave={handleMeetingSaved}
   />

@@ -23,20 +23,12 @@ const RENAMED_MEETING_TYPES: Record<string, string> = {
 };
 
 async function getPerson(ctx: any, personId: string | undefined, personCache?: Map<string, Promise<any>>) {
-    if (!personId) return null;
-    if (personCache) {
-        const key = String(personId);
-        const existing = personCache.get(key);
-        if (existing) return await existing;
-        const pending: Promise<any> = ctx.db.get(personId as Id<"people">).catch(() => null);
-        personCache.set(key, pending);
-        return await pending;
-    }
-    try {
-        return await ctx.db.get(personId as Id<"people">);
-    } catch {
-        return null;
-    }
+    // Legacy meetings store a string. Ignore invalid links even for admins.
+    const id = personId && ctx.db.normalizeId("people", personId);
+    if (!id) return null;
+    const pending = personCache?.get(id) ?? ctx.db.get("people", id);
+    personCache?.set(id, pending);
+    return await pending;
 }
 
 async function getProgramForMeeting(ctx: any, meeting: any, programCache?: Map<string, Promise<any>>) {
@@ -219,7 +211,7 @@ export const create = mutationFor("meetings:create")({
         attendance_count: v.optional(v.float64()),
         unnamed_guests_count: v.optional(v.float64()),
         leaders_count: v.optional(v.float64()),
-        leader_id: v.optional(v.string()),
+        leader_id: v.optional(v.id("people")),
         notes: v.optional(v.string()),
     },
     handler: async (ctx, args) => {
@@ -258,7 +250,7 @@ export const update = mutationFor("meetings:update")({
         attendance_count: v.optional(v.float64()),
         unnamed_guests_count: v.optional(v.float64()),
         leaders_count: v.optional(v.float64()),
-        leader_id: v.optional(v.string()),
+        leader_id: v.optional(v.id("people")),
         notes: v.optional(v.string()),
     },
     handler: async (ctx, args) => {
@@ -593,7 +585,7 @@ export const record = mutationFor("meetings:record")({
         attendance_count: v.optional(v.float64()),
         unnamed_guests_count: v.optional(v.float64()),
         leaders_count: v.optional(v.float64()),
-        leader_id: v.optional(v.string()),
+        leader_id: v.optional(v.id("people")),
         notes: v.optional(v.string()),
     },
     handler: async (ctx, args) => {

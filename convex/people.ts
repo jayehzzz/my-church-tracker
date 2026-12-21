@@ -156,7 +156,7 @@ export const create = mutationFor("people:create")({
         member_status: v.string(),
         church_role: v.optional(v.string()),
         role: v.optional(v.string()),
-        leader_id: v.optional(v.string()),
+        leader_id: v.optional(v.id("people")),
 
         // Evangelism / Contact Info
         contact_category: v.optional(v.string()),
@@ -241,7 +241,7 @@ export const update = mutationFor("people:update")({
         member_status: v.optional(v.string()),
         church_role: v.optional(v.string()),
         role: v.optional(v.string()),
-        leader_id: v.optional(v.string()),
+        leader_id: v.optional(v.id("people")),
 
         // Evangelism / Contact Info
         contact_category: v.optional(v.string()),

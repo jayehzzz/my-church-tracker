@@ -11,7 +11,7 @@
 
 <div class="profile-toolbar">
   <a href="/people">← People directory</a>
-  <Button onclick={onEdit}>Edit profile</Button>
+  {#if onEdit}<Button onclick={onEdit}>Edit profile</Button>{/if}
 </div>
 <section class="profile-header" aria-label="Contact details">
   <div class="identity">
@@ -30,7 +30,7 @@
   </div>
   <div class="status-row">
     <label>Church status
-      <select aria-label="Church status" value={status} disabled={updatingStatus} onchange={(e) => onUpdateStatus(e.currentTarget.value)}>
+      <select aria-label="Church status" value={status} disabled={updatingStatus || !onUpdateStatus} onchange={(e) => onUpdateStatus(e.currentTarget.value)}>
         <option value="" disabled>Not recorded</option>
         <option value="contact">Outreach Contact</option><option value="guest">Non-member</option><option value="member">Member</option><option value="leader">Leader</option><option value="archived">Archived</option>
       </select>

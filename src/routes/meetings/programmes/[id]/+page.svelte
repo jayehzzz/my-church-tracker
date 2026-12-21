@@ -43,6 +43,7 @@
   const regulars = $derived(people.filter(person => (program?.member_ids || []).map(String).includes(String(person.id))));
   const peopleById = $derived(new Map(people.map(person => [String(person.id), person])));
   const meetingsById = $derived(new Map(programmeMeetings.map(meeting => [String(meeting.id), meeting])));
+  const confidential = $derived($session.status === "demo" || $session.user?.canViewConfidential === true);
   const isAdmin = $derived(["owner", "admin", "demo"].includes($session.user?.role));
 
   async function removeMeeting() {
@@ -206,7 +207,7 @@
                 {@const existingTask = openTask(row)}
                 <div class="rounded-xl border border-border bg-card p-4">
                   <div class="flex flex-wrap items-start justify-between gap-2"><div><p class="font-medium">{name(row.person_id)}</p><p class="text-sm text-muted-foreground">{shortDate(meetingsById.get(String(row.meeting_id))?.meeting_date)} · {row.status === "absent" ? "Absent" : firstLabel(row)}{row.status === "absent" && absentRows.filter(item => String(item.person_id) === String(row.person_id)).length > 1 ? " · Repeated absence" : ""}</p></div>{#if existingTask}<div class="flex flex-col items-end gap-1"><Badge variant="info" size="sm">Open task · {shortDate(existingTask.due_date)}</Badge><a href="/pipeline" class="text-xs font-medium text-primary hover:underline">Open Follow-Up →</a></div>{/if}</div>
-                  {#if row.status === "absent"}
+                  {#if confidential && row.status === "absent"}
                     <div class="mt-3 flex flex-wrap items-end gap-2"><div class="min-w-48 flex-1"><Input label="Attendance reason (optional)" value={reasonDraft[key] ?? row.absence_reason ?? ""} oninput={event => (reasonDraft[key] = event.currentTarget.value)} maxlength="500" /></div><Button variant="secondary" size="sm" loading={savingKey === key} onclick={() => saveReason(row)}>Save reason</Button></div>
                   {/if}
                   {#if !followUpAllowed(row.person_id)}<p class="mt-3 text-sm text-muted-foreground">Follow-up is unavailable for this person.</p>{/if}
@@ -231,7 +232,7 @@
 </DashboardLayout>
 
 {#if isMeetingFormOpen && program}
-  <MeetingForm bind:isOpen={isMeetingFormOpen} meeting={selectedMeeting} {programs} {people} {meetings} initialProgramId={program.id} canRecordNotes={$session.user?.canViewConfidential || isAdmin} canRecordOneOff={false} onsave={load} />
+  <MeetingForm bind:isOpen={isMeetingFormOpen} meeting={selectedMeeting} {programs} {people} {meetings} initialProgramId={program.id} canRecordNotes={confidential} canRecordOneOff={false} onsave={load} />
 {/if}
 {#if isProgramFormOpen && program}
   <MeetingProgramForm bind:isOpen={isProgramFormOpen} {program} {people} canManageLeaders={isAdmin} onsave={load} />

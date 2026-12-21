@@ -74,6 +74,13 @@ describe("Evangelism contact capture", () => {
     expect((await saveEdit()).response).toBe(response);
   });
 
+  it("prevents leaders from clearing a recorded contact refusal", async () => {
+    session.set({ status: "authenticated", user: { role: "leader" } });
+    render(EvangelismContactForm, { isOpen: true, contact: { ...existing, response: "do_not_contact" } });
+    expect(screen.getByRole("checkbox", { name: /^Do not contact/ })).toBeDisabled();
+    expect((await saveEdit()).response).toBe("do_not_contact");
+  });
+
   it("can explicitly clear existing Do not contact to not assessed", async () => {
     render(EvangelismContactForm, { isOpen: true, contact: { ...existing, response: "do_not_contact" } });
     await fireEvent.click(screen.getByRole("checkbox", { name: /^Do not contact/ }));

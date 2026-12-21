@@ -312,7 +312,7 @@
     const result = await completeTask(selectedTask._id || selectedTask.id, {
       leaderId: selectedTask.assigned_leader_id || personId(selectedTask.assigned_leader), method: taskForm.method, outcome: taskForm.outcome, ...(confidential && notes ? { notes } : {}), skipAutomaticNextTask: true,
       ...(taskForm.decision === 'schedule' ? { nextActionDate: taskForm.nextActionDate, nextTaskType: taskForm.nextTaskType, ...(confidential ? { nextReason: 'Leader planned the next call' } : {}) } : {}),
-      ...(taskForm.decision === 'expected' ? { attendanceResponse: 'yes', gatheringType: 'sunday_service', gatheringDate: workspace.service_date, ...(taskForm.confirmationNote.trim() ? { commitmentNote: taskForm.confirmationNote.trim() } : {}) } : {}),
+      ...(taskForm.decision === 'expected' ? { attendanceResponse: 'yes', gatheringType: 'sunday_service', gatheringDate: workspace.service_date, ...(confidential && taskForm.confirmationNote.trim() ? { commitmentNote: taskForm.confirmationNote.trim() } : {}) } : {}),
       ...(taskForm.decision === 'later' ? { moveToLater: true, resumeDate, ...(confidential ? { nextReason: notes || 'Not ready for weekly follow-up' } : {}) } : {}),
       ...(taskForm.decision === 'close' ? { closeContact: true, closeReason: taskForm.closeReason } : {}),
     });
@@ -400,12 +400,12 @@
     return 'Record why this Sunday status changed so the history makes sense later.';
   }
   function sundayActionNoteRequired() {
-    if (!sundayNoteAction) return false;
+    if (!confidential || !sundayNoteAction) return false;
     if (sundayNoteAction.kind === 'commitment') return ['no_show', 'cancelled'].includes(sundayNoteAction.resolution);
     return ['away', 'absent'].includes(sundayNoteAction.status);
   }
   async function submitSundayNoteAction() {
-    const note = sundayActionNote.trim();
+    const note = confidential ? sundayActionNote.trim() : '';
     if (sundayActionNoteRequired() && !note) { errorMessage = 'Add a short note explaining this Sunday update.'; return; }
     if (!sundayNoteAction) return;
     savingSundayNote = true;
@@ -760,10 +760,10 @@
   {:else if activeTab === 'sunday'}
     <ExpectedPeople {workspace} onOpen={openPerson} onDateChange={chooseConfirmationSunday} onPrevious={() => changeSunday(-7)} onNext={() => changeSunday(7)} onCurrent={resetSundayToCurrent} onConfirm={async () => { confirmationsOpen = true; await tick(); document.getElementById('sunday-confirmations')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }} onAddGuest={canDelegate ? () => expectedGuests?.addGuest() : null} onManageInvitation={canDelegate ? row => expectedGuests?.editInvitation(row) : null} />
     <details id="sunday-confirmations" bind:open={confirmationsOpen} class="mt-5 rounded-xl border border-border bg-card p-4"><summary class="cursor-pointer font-semibold">Confirm or change Sunday responses</summary><div class="mt-4">
-      <SundayConfirmationList rows={workspace.sunday_confirmation_roster} serviceDate={workspace.service_date} {canDelegate} saving={savingSundayNote} onRespond={handleSundayResponse} onOpen={openPerson} onCorrect={openCommitmentCorrection} onAssignments={() => activeTab = 'assignments'} onDateChange={chooseConfirmationSunday} />
+      <SundayConfirmationList {confidential} rows={workspace.sunday_confirmation_roster} serviceDate={workspace.service_date} {canDelegate} saving={savingSundayNote} onRespond={handleSundayResponse} onOpen={openPerson} onCorrect={openCommitmentCorrection} onAssignments={() => activeTab = 'assignments'} onDateChange={chooseConfirmationSunday} />
     </div></details>
     <details bind:open={invitationsOpen} class="mt-3 rounded-xl border border-border bg-card p-4"><summary class="cursor-pointer font-semibold">Manage guest invitations</summary><div class="mt-4">
-      <ExpectedGuests bind:this={expectedGuests} rows={workspace.guest_invitations} serviceDate={workspace.service_date} forecast={workspace.attendance_forecast} canManage={canDelegate} {today} onChanged={() => loadWorkspace({ quiet: true })} onOpen={openPerson} />
+      <ExpectedGuests {confidential} bind:this={expectedGuests} rows={workspace.guest_invitations} serviceDate={workspace.service_date} forecast={workspace.attendance_forecast} canManage={canDelegate} {today} onChanged={() => loadWorkspace({ quiet: true })} onOpen={openPerson} />
     </div></details>
     <details class="mt-3 rounded-xl border border-border bg-card p-4"><summary class="cursor-pointer font-semibold">Attendance results and corrections</summary><div class="mt-4"><ExpectedSunday
       roster={workspace.attendance_roster || []}
@@ -785,7 +785,7 @@
       history={workspace.sunday_missed_history || []}
       {today}
       onOpen={openPerson}
-      onEditReason={openMissedReason}
+      onEditReason={confidential ? openMissedReason : null}
       onPlanCall={openMissedCall}
       onCorrect={openCommitmentCorrection}
     />
@@ -883,10 +883,12 @@
         {:else if taskForm.decision === 'expected'}
           <div class="space-y-3 rounded-xl bg-secondary/50 px-4 py-3">
             <p class="text-sm text-foreground">They join the newcomer list for <strong>{formatDate(workspace.service_date)}</strong>. After the service, record whether they came on the Sunday tab.</p>
-            <label class="block text-sm font-medium text-foreground">Sunday confirmation note <span class="font-normal text-muted-foreground">(optional)</span>
-              <textarea bind:value={taskForm.confirmationNote} rows="2" placeholder="e.g. Confirmed on WhatsApp; said they are coming with a friend." class="mt-1.5 w-full resize-none rounded-lg border border-border bg-background px-3 py-2 text-sm"></textarea>
-              <span class="mt-1 block text-xs font-normal text-muted-foreground">Use this only when there is useful context worth keeping.</span>
-            </label>
+            {#if confidential}
+              <label class="block text-sm font-medium text-foreground">Sunday confirmation note <span class="font-normal text-muted-foreground">(optional)</span>
+                <textarea bind:value={taskForm.confirmationNote} rows="2" placeholder="e.g. Confirmed on WhatsApp; said they are coming with a friend." class="mt-1.5 w-full resize-none rounded-lg border border-border bg-background px-3 py-2 text-sm"></textarea>
+                <span class="mt-1 block text-xs font-normal text-muted-foreground">Use this only when there is useful context worth keeping.</span>
+              </label>
+            {/if}
           </div>
         {:else if taskForm.decision === 'later'}
           <div class="space-y-3 rounded-xl bg-secondary/40 p-4 text-xs">
@@ -912,10 +914,14 @@
 
   <Modal bind:isOpen={isSundayNoteOpen} title={sundayActionTitle()} size="md">
     <form class="space-y-4" onsubmit={(event) => { event.preventDefault(); submitSundayNoteAction(); }}>
-      <p class="text-sm text-muted-foreground">{sundayActionHelp()}</p>
-      <label class="block text-sm font-medium text-foreground">Note / reason{#if !sundayActionNoteRequired()} <span class="font-normal text-muted-foreground">(optional)</span>{/if}
-        <textarea bind:value={sundayActionNote} rows="3" required={sundayActionNoteRequired()} placeholder={sundayActionNoteRequired() ? 'Add enough context for someone reviewing this months later.' : 'Optional context, if there is anything useful to remember.'} class="mt-1.5 w-full resize-none rounded-lg border border-border bg-secondary px-3 py-2 text-sm"></textarea>
-      </label>
+      {#if confidential}
+        <p class="text-sm text-muted-foreground">{sundayActionHelp()}</p>
+        <label class="block text-sm font-medium text-foreground">Note / reason{#if !sundayActionNoteRequired()} <span class="font-normal text-muted-foreground">(optional)</span>{/if}
+          <textarea bind:value={sundayActionNote} rows="3" required={sundayActionNoteRequired()} placeholder={sundayActionNoteRequired() ? 'Add enough context for someone reviewing this months later.' : 'Optional context, if there is anything useful to remember.'} class="mt-1.5 w-full resize-none rounded-lg border border-border bg-secondary px-3 py-2 text-sm"></textarea>
+        </label>
+      {:else}
+        <p class="text-sm text-muted-foreground">Save this Sunday update without a confidential note?</p>
+      {/if}
     </form>
     {#snippet footer()}<Button variant="secondary" disabled={savingSundayNote} onclick={() => isSundayNoteOpen = false}>Cancel</Button><Button loading={savingSundayNote} onclick={submitSundayNoteAction}>Save update</Button>{/snippet}
   </Modal>

@@ -67,13 +67,20 @@ describe('permanent responsibility with dated Sunday responses', () => {
   it('supports Maybe/No for members and contacts, dated notes, cancellations and reconfirmation on the same record', async () => {
     const { t, ids, respond, dashboard } = await fixture();
     for (const person of [ids.member, ids.contact]) {
-      const yes = await respond(person, 'yes', 'leader', sunday, 'Coming');
-      const maybe = await respond(person, 'maybe', 'leader', sunday, 'Transport uncertain');
+      await expect(respond(person, 'yes', 'leader', sunday, 'Private note')).rejects.toThrow(/FORBIDDEN/);
+      const yes = await respond(person, 'yes', 'owner', sunday, 'Coming');
+      const maybe = await respond(person, 'maybe', 'leader');
       expect(maybe?._id).toBe(yes?._id); expect(maybe?.resolution).toBe('cancelled');
       expect(maybe?.history?.some(row => row.action === 'cancelled')).toBe(true);
-      await respond(person, 'no', 'leader', sunday, 'Away');
+      expect(JSON.stringify(maybe)).not.toContain('Coming');
+      const saved = (await dashboard('owner')).sunday_confirmation_roster.find((row: any) => row._id === person);
+      expect(saved?.sunday_commitment?.confirmation_note).toBe('Coming');
+      if (person === ids.member) expect(saved?.attendance_plan?.notes).toBe('Coming');
+      await respond(person, 'no', 'owner', sunday, 'Away');
       const data = await dashboard('leader');
-      expect(data.sunday_confirmation_roster.find((row: any) => row._id === person)).toMatchObject({ sunday_response: 'no', response_note: 'Away' });
+      expect(data.sunday_confirmation_roster.find((row: any) => row._id === person)?.sunday_response).toBe('no');
+      expect(JSON.stringify(data)).not.toContain('Away');
+      expect((await dashboard('owner')).sunday_confirmation_roster.find((row: any) => row._id === person)?.response_note).toBe('Away');
       expect(data.attendance_forecast.confirmed_total).toBe(0);
       const again = await respond(person, 'yes'); expect(again?.resolution).toBe('pending');
       await respond(person, 'no');

@@ -34,6 +34,8 @@
     let person = $state(null);
     let loading = $state(true);
     let error = $state(null);
+    const ownLeaderProfile = $derived($session.user?.role === "leader" && $session.user?.personId === (person?.id || person?._id));
+    const canMerge = $derived($session.status === "demo" || (["owner", "admin"].includes($session.user?.role) && $session.user?.canViewConfidential));
     let showEditModal = $state(false);
     let showMergeModal = $state(false);
     let mergeCandidates = $state([]);
@@ -289,9 +291,9 @@
                 {#if peekMeetingReturn()}<a href="/meetings" class="mb-3 inline-block text-sm text-primary">← Back to meeting details</a>{/if}
                 <ProfileHeader
                     {person}
-                    onUpdateStatus={updateMemberStatus}
+                    onUpdateStatus={$session.user?.role === "leader" ? null : updateMemberStatus}
                     {sundaySummary}
-                    onEdit={() => (showEditModal = true)}
+                    onEdit={ownLeaderProfile ? null : () => (showEditModal = true)}
                     {updatingStatus}
                     {statusUpdateError}
                 />
@@ -401,7 +403,7 @@
                     }}
                 />
             {:else}
-                <ProfileDetails {person} {currentAge} {isGuest} onEdit={() => showEditModal = true} onMerge={openMergeReview} />
+                <ProfileDetails {person} {currentAge} {isGuest} onEdit={ownLeaderProfile ? null : () => showEditModal = true} onMerge={canMerge ? openMergeReview : null} />
             {/if}
 
             <ProfileAttendanceDrilldown bind:state={attendanceDrilldown} history={attendanceHistory} {person} event={inspectedEvent} attendees={inspectedAttendees} status={inspectedStatus} error={inspectedError} onretry={() => inspectedRecord && inspectAttendance(inspectedRecord)} onrecord={inspectAttendance} />

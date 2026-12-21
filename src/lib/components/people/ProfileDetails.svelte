@@ -30,7 +30,7 @@
   let firstAttendance = $derived(person.first_visit_date ? date(person.first_visit_date) : journeyStatus === "contact" ? "Not yet attended" : "Not recorded");
 </script>
 
-<div class="details-heading"><div><h2>Personal & church details</h2><p>Background information recorded for this person.</p></div><Button variant="secondary" onclick={onEdit}>Edit details</Button></div>
+<div class="details-heading"><div><h2>Personal & church details</h2><p>Background information recorded for this person.</p></div>{#if onEdit}<Button variant="secondary" onclick={onEdit}>Edit details</Button>{/if}</div>
 <div class="details-grid">
   <section><h3>Personal information</h3><dl>{#each personal as [name, value]}<div><dt>{name}</dt><dd>{value}</dd></div>{/each}</dl></section>
   <section><h3>Church information</h3><dl>{#each church as [name, value]}<div><dt>{name}</dt><dd>{value}</dd></div>{/each}</dl></section>
@@ -42,7 +42,9 @@
     <div><dt>Contact preference</dt><dd>{label(person.contact_category)}</dd></div>
     {#if person.follow_up_status}<div><dt>Follow-up status</dt><dd>{label(person.follow_up_status)}</dd></div>{/if}
   </dl><p class="attendance-note">Older connection sources may have been filled from attendance; check them with the person. First timer and returning guest describe visits, while Non-member describes church status.</p></section>
-  <section class="notes"><div class="section-heading"><h3>Notes</h3><button type="button" onclick={onEdit}>Edit notes</button></div><p class="notes-text">{person.notes || "No notes recorded."}</p></section>
+  {#if $session.status === "demo" || $session.user?.canViewConfidential}
+  <section class="notes"><div class="section-heading"><h3>Notes</h3>{#if onEdit}<button type="button" onclick={onEdit}>Edit notes</button>{/if}</div><p class="notes-text">{person.notes || "No notes recorded."}</p></section>
+  {/if}
 </div>
 {#if onMerge}<details class="record-tools"><summary>Record management</summary><p>Review a duplicate record and choose which profile to keep.</p><Button variant="secondary" onclick={onMerge}>Merge duplicate</Button></details>{/if}
 

@@ -46,7 +46,7 @@
     "@auth0/auth0-spa-js": "^2.24.1",
     "@fontsource/inter": "^5.2.8",
     "convex": "^1.45.0",
-    "convex-helpers": "^0.1.123",
+    "convex-helpers": "^0.1.140",
     "leaflet": "^1.9.4"
   }
 }

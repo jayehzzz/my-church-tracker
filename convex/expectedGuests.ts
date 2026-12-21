@@ -89,6 +89,9 @@ export const update = mutationFor("expectedGuests:update")({
         const row = await reviewed(ctx, args.invitationId, args.expectedVersion);
         const changeReason = reason(args.changeReason);
         const data = await invitationFields(ctx, args);
+        // A required correction reason is audit metadata. Editing the invitation
+        // without access to its pastoral note must leave the hidden note intact.
+        if (!authenticatedUser(ctx).can_view_confidential) data.note = row.note;
         if (row.attendance_service_id && (row.service_date !== data.service_date || row.state !== data.state || Boolean(args.enteredInError) !== Boolean(row.entered_in_error))) throw new Error("Correct actual attendance separately before changing this invitation's result or date");
         if (args.state === "no_show" && row.state !== "coming" && row.state !== "no_show") throw new Error("A tentative invitation is not a missed confirmation. Cancel it instead");
         if (row.person_id && args.nameUnknown) throw new Error("This invitation is already linked to a known person");

@@ -1,3 +1,4 @@
+import { clearGeocodingCache } from "$lib/services/geocodingService.js";
 import { writable } from 'svelte/store';
 import { configureConvexAuth, clearConvexAuth, getConvexHttpClient, getConfigurationError, isDemoMode } from '$lib/convex.js';
 import { api } from '../../../convex/_generated/api.js';
@@ -23,6 +24,7 @@ function sessionHint(value) {
 
 function signedOut(status = 'signed-out', error = '') {
   generation++;
+  clearGeocodingCache();
   clearConvexAuth();
   notificationStore.clearSession();
   closeSearch();
@@ -37,6 +39,7 @@ export function initializeSession() {
 }
 
 async function startSession() {
+  clearGeocodingCache();
   if (isDemoMode()) {
     session.set({ status: 'demo', user: { name: 'Demo session', role: 'demo' }, error: '' });
     return;

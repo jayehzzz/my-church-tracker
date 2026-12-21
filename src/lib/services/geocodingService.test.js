@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  clearGeocodingCache,
   buildGeocodingAddress,
   externalMapLookupUrl,
   extractUkPostcode,
@@ -11,14 +12,6 @@ import {
   normalizeGeocodingAddress,
   searchAddressCandidates,
 } from "./geocodingService.js";
-
-function memoryStorage() {
-  const values = new Map();
-  return {
-    getItem: (key) => values.get(key) ?? null,
-    setItem: (key, value) => values.set(key, value),
-  };
-}
 
 describe("geocodingService", () => {
   it("normalizes whitespace before looking up an address", () => {
@@ -184,12 +177,11 @@ describe("geocodingService", () => {
   });
 
   it("converts a geocoder result to numeric coordinates and caches it", async () => {
-    const storage = memoryStorage();
     const fetchImpl = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => [{ lat: "51.999", lon: "-0.731" }],
     });
-    const options = { fetchImpl, storage, minIntervalMs: 0, endpoint: "https://example.test/search" };
+    const options = { fetchImpl, minIntervalMs: 0, endpoint: "https://example.test/search" };
 
     await expect(geocodeAddress("MK1 1QT", options)).resolves.toEqual({ lat: 51.999, lng: -0.731 });
     await expect(geocodeAddress("MK1 1QT", options)).resolves.toEqual({ lat: 51.999, lng: -0.731 });
@@ -204,7 +196,6 @@ describe("geocodingService", () => {
     });
     await geocodeAddress("Castle House, Dawson Road, Bletchley, Milton Keynes, MK1 1QT", {
       fetchImpl,
-      storage: null,
       minIntervalMs: 0,
       endpoint: "https://example.test/search",
     });
@@ -215,9 +206,28 @@ describe("geocodingService", () => {
     const fetchImpl = vi.fn().mockResolvedValue({ ok: true, json: async () => [] });
     await expect(geocodeAddress("Unknown place", {
       fetchImpl,
-      storage: null,
       minIntervalMs: 0,
       endpoint: "https://example.test/search",
     })).resolves.toBeNull();
   });
+});
+
+it("discards pending lookups and cached coordinates at a session change", async () => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  const result = { ok: true, json: async () => [{ lat: "51", lon: "1" }] };
+  const fetchImpl = vi.fn().mockReturnValueOnce(pending).mockResolvedValue(result);
+  const options = { fetchImpl, minIntervalMs: 0 };
+  const first = geocodeAddress("Test Road", options);
+  await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
+  const queued = geocodeAddress("Queued Road", options);
+  clearGeocodingCache();
+  finish(result);
+  expect(await first).toBeNull();
+  expect(await queued).toBeNull();
+  await geocodeAddress("Test Road", options);
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
+  clearGeocodingCache();
+  await geocodeAddress("Test Road", options);
+  expect(fetchImpl).toHaveBeenCalledTimes(3);
 });

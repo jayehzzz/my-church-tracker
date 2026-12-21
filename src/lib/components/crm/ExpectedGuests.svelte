@@ -3,7 +3,7 @@
   import GatheringAttendanceDialog from './GatheringAttendanceDialog.svelte';
   import { getAssignmentDirectory, saveExpectedGuest } from '$lib/services/followUpCrmService.js';
   import { activeGuestInvitation, guestInvitationKey, guestInvitationName, guestInvitationResult, guestInvitationVersion } from '$lib/services/expectedGuestLogic.js';
-  let { rows = null, serviceDate = '', forecast = {}, canManage = false, today = '', onChanged = async () => {}, onOpen = () => {} } = $props();
+  let { confidential = false, rows = null, serviceDate = '', forecast = {}, canManage = false, today = '', onChanged = async () => {}, onOpen = () => {} } = $props();
   let modalOpen = $state(false), mode = $state('create'), editing = $state(null), saving = $state(false), error = $state(''), directoryError = $state(''), directoryLoading = $state(false);
   let directory = $state([]), search = $state(''), linkPerson = $state(''), changeReason = $state(''), enteredInError = $state(false);
   let form = $state(blank());
@@ -49,7 +49,7 @@
       if (mode === 'link') result = await saveExpectedGuest('link', { ...reviewed(), ...(linkPerson === 'new' ? { createPerson: true } : { personId: linkPerson }), changeReason });
       else if (mode === 'attendance-correction') result = await saveExpectedGuest('attendance', { ...reviewed(), attended: false, serviceId: editing.attendance_service_id, afterRemoval: form.state, changeReason });
       else {
-        const args = { ...form, firstName: form.firstName.trim() || undefined, lastName: form.lastName.trim() || undefined, phone: form.phone.trim() || undefined, email: form.email.trim() || undefined, inviterId: form.inviterId || undefined, leaderId: form.leaderId || undefined, note: form.note.trim() || undefined };
+        const args = { ...form, firstName: form.firstName.trim() || undefined, lastName: form.lastName.trim() || undefined, phone: form.phone.trim() || undefined, email: form.email.trim() || undefined, inviterId: form.inviterId || undefined, leaderId: form.leaderId || undefined, note: confidential ? form.note.trim() || undefined : undefined };
         result = await saveExpectedGuest(mode === 'create' ? 'create' : 'update', mode === 'create' ? { ...args, ...(!form.nameUnknown ? linkPerson ? { personId: linkPerson } : { createPerson: true } : {}) } : { ...args, ...reviewed(), changeReason, enteredInError });
       }
       if (result?.error) { error = result.error.message || 'Invitation could not be saved.'; return; }
@@ -84,7 +84,7 @@
           <div class="flex flex-wrap items-start justify-between gap-3"><div class="min-w-0 flex-1"><p class="break-words font-semibold">{row.display_name || guestInvitationName(row)}</p><p class="text-sm text-muted-foreground">{row.name_unknown ? 'Name and details pending' : row.person_id ? 'Linked to a person' : 'Name saved · person record not yet linked'}</p></div><Badge>{row.entered_in_error ? 'Entered in error' : states[guestInvitationResult(row)]}</Badge></div>
           <p class="mt-2 text-sm">{row.report_source === 'inviter_report' ? `Reported by ${row.inviter_name || 'the inviter'} · this invitation records no conversation with the guest` : 'Report from the guest · this invitation records no follow-up conversation'}.</p>
           <p class="mt-1 text-xs text-muted-foreground">Inviter: {row.inviter_name || 'Not recorded'} · Responsible leader: {row.leader_name || 'Not assigned'}</p>
-          {#if row.note}<p class="mt-2 break-words text-sm text-muted-foreground">{row.note}</p>{/if}
+          {#if confidential && row.note}<p class="mt-2 break-words text-sm text-muted-foreground">{row.note}</p>{/if}
           {#if row.person_archived}<p class="mt-2 text-sm">The linked person is archived and excluded from expectations.</p>{/if}
           <div class="mt-3 flex flex-wrap gap-2">
             {#if canManage}<Button size="sm" variant="secondary" onclick={() => open('update', row)}>Edit details or status</Button><Button size="sm" variant="ghost" disabled={row.entered_in_error || Boolean(row.attendance_service_id)} onclick={() => open('link', row)}>{row.person_id ? 'Correct person link' : 'Link or create person'}</Button>{/if}
@@ -95,7 +95,7 @@
           </div>
           {#if canManage && !row.person_id}<p class="mt-2 text-xs text-muted-foreground">Add their real name or link a person before a named check-in. Invitations never add to service headcounts.</p>{/if}
           <details class="mt-3 text-sm"><summary class="cursor-pointer font-medium">Invitation history ({row.history?.length || 0})</summary><ul class="mt-2 space-y-2">
-            {#each row.history || [] as change, i (i)}<li class="break-words border-l-2 border-border pl-3"><p>{dated(change.at)} · {change.action.replaceAll('_', ' ')}</p>{#if change.change_reason}<p class="text-muted-foreground">{change.change_reason}</p>{/if}{#if change.after?.state}<p class="text-xs text-muted-foreground">Status: {states[change.before?.state] || 'New'} → {states[change.after.state]}</p>{/if}{#if change.before?.name_unknown && change.after?.person_id}<p class="text-xs text-muted-foreground">Previously an unnamed friend reported by {change.before.inviter_name || 'the inviter'}; invitation attribution retained.</p>{/if}
+            {#each row.history || [] as change, i (i)}<li class="break-words border-l-2 border-border pl-3"><p>{dated(change.at)} · {change.action.replaceAll('_', ' ')}</p>{#if confidential && change.change_reason}<p class="text-muted-foreground">{change.change_reason}</p>{/if}{#if change.after?.state}<p class="text-xs text-muted-foreground">Status: {states[change.before?.state] || 'New'} → {states[change.after.state]}</p>{/if}{#if change.before?.name_unknown && change.after?.person_id}<p class="text-xs text-muted-foreground">Previously an unnamed friend reported by {change.before.inviter_name || 'the inviter'}; invitation attribution retained.</p>{/if}
             </li>{/each}</ul></details>
         </li>
       {:else}<li class="p-4 text-sm text-muted-foreground">{rows.length ? 'No invitations match this search.' : 'No guest invitations saved for this Sunday.'}</li>{/each}
@@ -126,7 +126,7 @@
       <label class="block text-sm">Who reported the plan?<select bind:value={form.reportSource} disabled={form.nameUnknown} class="mt-1 w-full rounded-lg border border-border bg-input p-2"><option value="inviter_report">The inviter</option><option value="guest_report">The guest</option></select></label>
       <div class="grid gap-3 sm:grid-cols-2"><label class="text-sm">Sunday<input type="date" bind:value={form.serviceDate} required class="mt-1 w-full rounded-lg border border-border bg-input p-2" /></label><SearchableSelect label="Responsible leader (optional)" bind:value={form.leaderId} placeholder="Search leaders" options={[{ value: '', label: 'Not assigned' }, ...leaders.map(person => ({ value: person._id, label: person.name }))]} /></div>
       <label class="block text-sm">Invitation status<select bind:value={form.state} class="mt-1 w-full rounded-lg border border-border bg-input p-2"><option value="tentative">Tentative — hoping to come or bring someone</option><option value="coming">Reported coming</option>{#if editing}<option value="cancelled">Cancelled</option>{#if form.serviceDate < today}<option value="no_show">Did not arrive after being reported coming</option>{/if}{/if}</select></label>
-      <label class="block text-sm">Invitation note (optional)<textarea rows="2" maxlength="2000" bind:value={form.note} class="mt-1 w-full rounded-lg border border-border bg-input p-2"></textarea></label>
+    {#if confidential}<label class="block text-sm">Invitation note (optional)<textarea rows="2" maxlength="2000" bind:value={form.note} class="mt-1 w-full rounded-lg border border-border bg-input p-2"></textarea></label>{/if}
       {#if editing}<label class="flex items-center gap-2 text-sm"><input type="checkbox" bind:checked={enteredInError} />This invitation was entered in error (exclude from counts)</label><p class="text-xs text-muted-foreground">Edits apply to invitation details. Independent Sunday responses stay recorded; review them separately if the plan changed. Use the person profile to change a linked person's contact details.</p>{/if}
     {/if}
     {#if mode !== 'create'}<label class="block text-sm">Reason for this change<textarea rows="2" maxlength="500" bind:value={changeReason} required class="mt-1 w-full rounded-lg border border-border bg-input p-2"></textarea></label>{/if}

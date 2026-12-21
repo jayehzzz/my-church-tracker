@@ -1294,7 +1294,7 @@ export async function completeTask(taskId, details) {
       gathering_date: details.gatheringDate,
       created_at: new Date().toISOString(),
     };
-    const commitmentNote = String(details.commitmentNote || details.notes || "").trim() || undefined;
+    const commitmentNote = String(details.commitmentNote || "").trim() || undefined;
     const commitmentAt = new Date().toISOString();
     commitment.response = details.attendanceResponse;
     commitment.resolution = "pending";

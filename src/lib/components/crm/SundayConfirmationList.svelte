@@ -2,7 +2,7 @@
   import Button from '$lib/components/ui/Button.svelte';
   import Badge from '$lib/components/ui/Badge.svelte';
   import Modal from '$lib/components/ui/Modal.svelte';
-  let { rows = null, serviceDate = '', canDelegate = false, saving = false, onRespond = async () => ({}), onOpen = () => {}, onCorrect = () => {}, onAssignments = () => {}, onDateChange = () => {} } = $props();
+  let { confidential = false, rows = null, serviceDate = '', canDelegate = false, saving = false, onRespond = async () => ({}), onOpen = () => {}, onCorrect = () => {}, onAssignments = () => {}, onDateChange = () => {} } = $props();
   let search = $state(''), filter = $state('all');
   let editing = $state(null), response = $state('yes'), note = $state(''), saveError = $state('');
   let modalOpen = $state(false);
@@ -13,7 +13,7 @@
     && (filter === 'all' || filter === 'unassigned' && !row.assigned_leader_id || row.sunday_response === filter)));
   function edit(row) { editing = row; response = ['yes', 'maybe', 'no'].includes(row.sunday_response) ? row.sunday_response : 'yes'; note = ''; saveError = ''; modalOpen = true; }
   async function save() {
-    const result = await onRespond(editing, response, note);
+    const result = await onRespond(editing, response, confidential ? note : '');
     if (result?.error) saveError = result.error.message || 'Sunday response could not be saved.';
     else { modalOpen = false; editing = null; }
   }
@@ -44,7 +44,7 @@
             <div class="min-w-0 flex-1"><button type="button" class="break-words text-left font-semibold hover:underline" onclick={() => onOpen(row)}>{row.name}</button><p class="text-xs text-muted-foreground">{['member', 'leader'].includes(row.member_status) ? 'Member' : 'Contact / non-member'} · Responsible: {row.assigned_leader_name || 'Needs assignment'}</p></div>
             <Badge>{labels[row.sunday_response]}</Badge>
           </div>
-          {#if row.response_note}<p class="mt-2 break-words text-sm text-muted-foreground">{dated(row.response_note_at)} · {row.response_note}</p>{/if}
+          {#if confidential && row.response_note}<p class="mt-2 break-words text-sm text-muted-foreground">{dated(row.response_note_at)} · {row.response_note}</p>{/if}
           {#if row.actual_result}<p class="mt-2 text-sm">Actual result: {row.actual_result === 'attended' ? 'Attended' : 'Did not attend'} · use history to correct a mistake.</p>{/if}
           {#if row.contact_blocked}<p class="mt-2 text-sm text-muted-foreground">{row.is_paused ? 'Follow-up paused. Reactivate explicitly before contacting.' : 'Asked not to be contacted.'}</p>{/if}
           <div class="mt-3 flex flex-wrap gap-2">
@@ -62,7 +62,7 @@
   {#if editing}<form class="space-y-4" onsubmit={event => { event.preventDefault(); void save(); }}>
     <p>{editing.name} · {dated(serviceDate)}</p>
     <label class="block text-sm">Response<select bind:value={response} class="mt-1 w-full rounded-lg border border-border bg-input p-2" disabled={saving}><option value="yes">Yes</option><option value="maybe">Maybe</option><option value="no">No</option></select></label>
-    <label class="block text-sm">Note or reason (optional)<textarea bind:value={note} maxlength="2000" rows="3" class="mt-1 w-full rounded-lg border border-border bg-input p-2" disabled={saving}></textarea></label>
+    {#if confidential}<label class="block text-sm">Note or reason (optional)<textarea bind:value={note} maxlength="2000" rows="3" class="mt-1 w-full rounded-lg border border-border bg-input p-2" disabled={saving}></textarea></label>{/if}
     <p class="text-xs text-muted-foreground">Changing a Yes to Maybe or No keeps its cancellation history. Use “Correct a mistake” for an entry made in error.</p>
     {#if saveError}<p role="alert" class="text-sm text-destructive">{saveError}</p>{/if}
     <div class="flex justify-end gap-2"><Button type="button" variant="secondary" disabled={saving} onclick={() => modalOpen = false}>Cancel</Button><Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save response'}</Button></div>
