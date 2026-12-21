@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
 import { writable } from 'svelte/store';
 const url=new URL('http://localhost/development?person=first&compare=second&period=custom&from=2026-06-01&to=2026-08-31&programs=prayer');
-vi.mock('$app/stores', () => ({ page: writable({url}) }));
+vi.mock('$app/state', () => ({ page: {url} }));
 vi.mock('$app/navigation', () => ({goto:vi.fn(),beforeNavigate:vi.fn()}));
 vi.mock('$lib/auth/session.js', () => ({session:writable({status:'authenticated',user:{id:'account',role:'owner',canViewConfidential:true}})}));
 vi.mock('$lib/convex.js', () => ({isDemoMode:()=>false,getConvexHttpClient:()=>null,getConvexClient:async()=>null}));

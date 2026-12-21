@@ -31,7 +31,7 @@
   import { filterStore } from "$lib/stores/filterStore";
   import { onMount } from "svelte";
   import { browser } from "$app/environment";
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { session } from '$lib/auth/session.js';
 
@@ -63,9 +63,9 @@
   });
 
   const leaderRouteAllowed = $derived(
-    $page.url.pathname === '/my-bacenta'
-    || $page.url.pathname.startsWith('/meetings/programmes/')
-    || /^\/people\/[^/]+$/.test($page.url.pathname)
+    page.url.pathname === '/my-bacenta'
+    || page.url.pathname.startsWith('/meetings/programmes/')
+    || /^\/people\/[^/]+$/.test(page.url.pathname)
   );
   $effect(() => {
     if (browser && $session.status === 'authenticated' && $session.user?.role === 'leader' && !leaderRouteAllowed) {

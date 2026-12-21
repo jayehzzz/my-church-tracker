@@ -60,7 +60,7 @@ copy of the church data and a permanent website link.
 Follow these steps to set up the project locally on your machine.
 
 ### Prerequisites
-*   Node.js 22 or newer (CI uses Node.js 24)
+*   Node.js 24 recommended to match CI and Vercel (minimum 22.17)
 *   Git
 *   A non-production Convex development deployment for live local work
 

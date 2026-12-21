@@ -1,6 +1,6 @@
 <script>
   import { onMount } from "svelte";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { session } from "$lib/auth/session.js";
   import DashboardLayout from "$lib/components/layout/DashboardLayout.svelte";
   import PageHeader from "$lib/components/shared/PageHeader.svelte";
@@ -80,7 +80,7 @@
   async function load() {
     loading = true;
     error = "";
-    const id = $page.params.id;
+    const id = page.params.id;
     const [programResult, meetingResult, peopleResult, followUpResult] = await Promise.all([
       meetingProgramsService.getAll({ includeArchived: isAdmin }), meetingsService.getAll(), peopleService.getAll(), meetingFollowUpsService.getForProgram(id),
     ]);

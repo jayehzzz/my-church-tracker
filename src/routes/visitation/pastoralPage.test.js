@@ -1,9 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { render, cleanup, waitFor } from '@testing-library/svelte';
-vi.mock('$app/stores', async () => {
-  const { writable } = await import('svelte/store');
-  return { page: writable({ url: new URL('http://localhost/visitation'), params: {} }) };
-});
+vi.mock('$app/state', () => ({ page: { url: new URL('http://localhost/visitation'), params: {} } }));
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), replaceState: vi.fn(), beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
 vi.mock('svelte/transition', () => ({ fade: () => ({}), fly: () => ({}), scale: () => ({}) }));
 vi.mock('$lib/convex.js', () => ({

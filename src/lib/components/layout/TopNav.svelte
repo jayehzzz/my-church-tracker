@@ -23,7 +23,7 @@
   import { unreadCount } from "$lib/stores/notificationStore";
   import { session } from "$lib/auth/session.js";
   import { isRehearsalMode } from "$lib/convex.js";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import GlobalSearch from "./GlobalSearch.svelte";
   import ChurchHubDropdown from "./ChurchHubDropdown.svelte";
   import NotificationDropdown from "./NotificationDropdown.svelte";
@@ -43,7 +43,7 @@
     navigationStore.saveToStorage();
   }
 
-  const currentTitle = $derived(pageNameForPath($page.url.pathname));
+  const currentTitle = $derived(pageNameForPath(page.url.pathname));
 
   function goBack() {
     window.history.back();
