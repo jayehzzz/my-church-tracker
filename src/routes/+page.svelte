@@ -18,7 +18,7 @@
   import FullscreenWrapper from "$lib/components/ui/FullscreenWrapper.svelte";
   import { dateRange } from "$lib/stores/filterStore";
   import * as dashboardService from "$lib/services/dashboardService.js";
-  import { getDashboard as getCrmDashboard, getDemoDashboard } from "$lib/services/followUpCrmService.js";
+  import { getDashboard as getCrmDashboard } from "$lib/services/followUpCrmService.js";
 
   $effect(() => {
     if ($session.status === 'authenticated' && $session.user?.role === 'leader') void goto('/my-bacenta', { replaceState: true });
@@ -58,9 +58,10 @@
   }
   let attendanceChart = $state({ data: [], contextLabel: "Selected period" });
   let recentActivities = $state([]);
-  let workspace = $state(getDemoDashboard());
+  let workspace = $state(null);
   let loading = $state(true);
   let error = $state("");
+  let workspaceError = $state("");
   let dashboardRequest = 0;
 
   const chartServices = $derived(attendanceChart.data.filter(point => {
@@ -123,7 +124,7 @@
         ...byId.firstTimers,
         title: "First timers",
       },
-      {
+      workspace && {
         id: "followups",
         title: "Follow-ups needed",
         value: dueTasks.length,
@@ -165,6 +166,8 @@
   async function loadDashboardData(range) {
     const request = ++dashboardRequest;
     loading = true;
+    workspace = null;
+    workspaceError = "";
     error = "";
     if (!pendingSnapshot) { drilldown = null; memberDrilldown = false; firstTimerDrilldown = false; }
     try {
@@ -180,12 +183,18 @@
       kpiSources = kpiResult.sources || null;
       attendanceChart = chartResult || { data: [], contextLabel: range?.label || "Selected period" };
       recentActivities = activities || [];
-      if (crmResult?.data) workspace = crmResult.data;
-      if (crmResult?.error) error = crmResult.error.message || "The live follow-up workspace could not be loaded.";
-    } catch (loadError) {
+      if (crmResult?.error || !crmResult?.data) {
+        workspaceError = "The follow-up workspace could not be loaded.";
+      } else {
+        workspace = crmResult.data;
+      }
+    } catch {
       if (request !== dashboardRequest) return;
-      console.error("Failed to load dashboard:", loadError);
-      error = loadError?.message || "The dashboard could not be refreshed.";
+      kpiData = [];
+      kpiSources = null;
+      attendanceChart = { data: [], contextLabel: range?.label || "Selected period" };
+      recentActivities = [];
+      error = "The dashboard could not be refreshed.";
     } finally {
       if (request === dashboardRequest) { loading = false; restoreSnapshot(); }
     }
@@ -207,9 +216,9 @@
       </header>
     </Motion>
 
-    {#if error}
+    {#if error || workspaceError}
       <div class="mb-4 flex items-center justify-between gap-4 rounded-xl border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning" role="alert">
-        <span>{error}</span>
+        <span>{error || workspaceError}</span>
         <button type="button" class="shrink-0 font-semibold hover:underline" onclick={() => loadDashboardData($dateRange)}>Try again</button>
       </div>
     {/if}
@@ -234,25 +243,29 @@
           <h2 id="attention-summary-title" class="text-sm font-semibold text-foreground">Needs attention</h2>
           <a href="/pipeline" class="text-xs font-semibold text-primary hover:underline">Open workspace</a>
         </div>
-        <div class="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-4 sm:divide-y-0">
-          <a href="/pipeline?filter=overdue" class="group px-3 py-3 no-underline transition-colors hover:bg-destructive/5 sm:px-4">
-            <p class="text-xs font-semibold text-foreground">Overdue follow-ups</p>
-            <p class="mt-1 text-lg font-semibold {overdueTasks.length ? 'text-destructive' : 'text-success'}">{overdueTasks.length}</p>
-            <p class="mt-0.5 text-[11px] text-muted-foreground">{dueTodayTasks.length ? `${dueTodayTasks.length} also due today` : 'Nothing else due today'}</p>
-          </a>
-          <a href="/pipeline?filter=unassigned" class="group px-3 py-3 no-underline transition-colors hover:bg-secondary/25 sm:px-4">
-            <p class="text-xs text-muted-foreground">Fresh handoffs</p>
-            <p class="mt-1 text-lg font-semibold {freshUnassigned.length ? 'text-warning' : 'text-success'}">{freshUnassigned.length}</p>
-          </a>
-          <a href="/visitation?view=attention" class="group px-3 py-3 no-underline transition-colors hover:bg-secondary/25 sm:px-4">
-            <p class="text-xs text-muted-foreground">Pastoral care</p>
-            <p class="mt-1 text-lg font-semibold text-foreground">{visitationCount}</p>
-          </a>
-          <a href="/pipeline?filter=expected-sunday" class="group px-3 py-3 no-underline transition-colors hover:bg-secondary/25 sm:px-4">
-            <p class="text-xs text-muted-foreground">Sunday ready</p>
-            <p class="mt-1 text-lg font-semibold text-foreground">{confirmedCount}<span class="text-xs font-normal text-muted-foreground">/{expectedCount}</span></p>
-          </a>
-        </div>
+        {#if !workspace}
+          <p class="px-4 py-3 text-sm text-muted-foreground" role="status">{loading ? "Loading follow-ups…" : "Follow-up counts unavailable."}</p>
+        {:else}
+          <div class="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-4 sm:divide-y-0">
+            <a href="/pipeline?filter=overdue" class="group px-3 py-3 no-underline transition-colors hover:bg-destructive/5 sm:px-4">
+              <p class="text-xs font-semibold text-foreground">Overdue follow-ups</p>
+              <p class="mt-1 text-lg font-semibold {overdueTasks.length ? 'text-destructive' : 'text-success'}">{overdueTasks.length}</p>
+              <p class="mt-0.5 text-[11px] text-muted-foreground">{dueTodayTasks.length ? `${dueTodayTasks.length} also due today` : 'Nothing else due today'}</p>
+            </a>
+            <a href="/pipeline?filter=unassigned" class="group px-3 py-3 no-underline transition-colors hover:bg-secondary/25 sm:px-4">
+              <p class="text-xs text-muted-foreground">Fresh handoffs</p>
+              <p class="mt-1 text-lg font-semibold {freshUnassigned.length ? 'text-warning' : 'text-success'}">{freshUnassigned.length}</p>
+            </a>
+            <a href="/visitation?view=attention" class="group px-3 py-3 no-underline transition-colors hover:bg-secondary/25 sm:px-4">
+              <p class="text-xs text-muted-foreground">Pastoral care</p>
+              <p class="mt-1 text-lg font-semibold text-foreground">{visitationCount}</p>
+            </a>
+            <a href="/pipeline?filter=expected-sunday" class="group px-3 py-3 no-underline transition-colors hover:bg-secondary/25 sm:px-4">
+              <p class="text-xs text-muted-foreground">Sunday ready</p>
+              <p class="mt-1 text-lg font-semibold text-foreground">{confirmedCount}<span class="text-xs font-normal text-muted-foreground">/{expectedCount}</span></p>
+            </a>
+          </div>
+        {/if}
       </section>
     </Motion>
 

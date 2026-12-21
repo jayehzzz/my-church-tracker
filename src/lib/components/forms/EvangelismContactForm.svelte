@@ -21,6 +21,7 @@
   let responseBeforeChurch = $state("not_assessed");
 
   const mode = $derived(contact?.id || contact?._id ? "edit" : "create");
+  const lockedDoNotContact = $derived(restrictedLeader && [contact?.response, contact?.contact_category].includes("do_not_contact"));
   const canScheduleContact = $derived((restrictedLeader || Boolean(formData.assigned_leader_id))
     && !["do_not_contact", "has_church"].includes(formData.response));
   const modalTitle = $derived(mode === "edit" ? "Edit evangelism contact" : "Add evangelism contact");
@@ -261,7 +262,7 @@
       {/if}
     </section>
 
-    <label class="flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4"><input type="checkbox" checked={formData.response === "do_not_contact"} onchange={(event) => toggleDoNotContact(event.currentTarget.checked)} disabled={saving} class="mt-0.5 h-4 w-4 rounded" /><span><span class="block text-sm font-semibold text-foreground">Do not contact</span><span class="text-xs text-muted-foreground">They have asked not to be contacted. Pending outreach calls are cancelled and new outreach is prevented.</span></span></label>
+    <label class="flex items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4"><input type="checkbox" checked={formData.response === "do_not_contact"} onchange={(event) => toggleDoNotContact(event.currentTarget.checked)} disabled={saving || lockedDoNotContact} class="mt-0.5 h-4 w-4 rounded" /><span><span class="block text-sm font-semibold text-foreground">Do not contact</span><span class="text-xs text-muted-foreground">They have asked not to be contacted. Pending outreach calls are cancelled and new outreach is prevented.</span></span></label>
 
     <details bind:open={showMoreDetails} class="rounded-xl border border-border bg-card">
       <summary class="flex cursor-pointer items-center justify-between px-4 py-3 text-sm font-medium text-foreground hover:bg-secondary/20"><span>Optional details</span></summary>

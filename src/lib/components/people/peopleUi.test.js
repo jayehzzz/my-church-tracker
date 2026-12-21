@@ -6,7 +6,10 @@ import ProfileQuickViewCard from './ProfileQuickViewCard.svelte';
 import AttendanceHistory from './AttendanceHistory.svelte';
 import ProfileHistoryTabs from './ProfileHistoryTabs.svelte';
 
-afterEach(cleanup);
+import { session } from '$lib/auth/session.js';
+import { get } from 'svelte/store';
+const originalSession = get(session);
+afterEach(() => { cleanup(); session.set(originalSession); });
 const person = { id: '1', first_name: 'Anne', last_name: 'Jones', member_status: 'member', activity_status: 'regular' };
 
 describe('people profile actions', () => {
@@ -19,12 +22,22 @@ describe('people profile actions', () => {
     expect(getByText('2 recorded Sunday visits in the last 6 past services.')).toBeTruthy();
   });
   it('opens the real edit form for notes and distinguishes unknown boolean fields', async () => {
+    session.set({ status: 'authenticated', user: { role: 'leader', canViewConfidential: true } });
     const onEdit = vi.fn();
     const { getByRole, getAllByText, queryByRole } = render(ProfileDetails, { person, currentAge: null, onEdit });
     await fireEvent.click(getByRole('button', { name: 'Edit notes' }));
     expect(onEdit).toHaveBeenCalledOnce();
     expect(queryByRole('textbox')).toBeNull();
     expect(getAllByText('Not recorded').length).toBeGreaterThan(3);
+  });
+  it('leaves status and self edits disabled and hides confidential notes without a grant', () => {
+    session.set({ status: 'authenticated', user: { role: 'leader', canViewConfidential: false } });
+    const view = render(ProfileHeader, { person, onUpdateStatus: null, onEdit: null });
+    expect(view.getByLabelText('Church status')).toBeDisabled();
+    expect(view.queryByRole('button', { name: 'Edit profile' })).toBeNull();
+    const details = render(ProfileDetails, { person: { ...person, notes: 'Private' }, currentAge: null, onEdit: null });
+    expect(details.queryByText('Private')).toBeNull();
+    expect(details.queryByRole('button', { name: 'Edit notes' })).toBeNull();
   });
   it('shows outreach, leadership, and Basonta involvement as separate profile concepts', () => {
     const outreach = {

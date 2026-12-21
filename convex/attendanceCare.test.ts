@@ -377,12 +377,12 @@ describe('plans and promise timeline reconciliation',()=>{
         expect(row.missed_sundays.find((item:any)=>item._id===missedOne!._id)?.resolution_note).toBe('Transport fell through');
         expect(row.missed_sundays.some((item:any)=>item._id===cancelled!._id||item._id===pending!._id)).toBe(false);
     });
-    it('lets an assigned leader add a reason to a missed Sunday and retains note history',async()=>{
+    it('lets an assigned care-enabled leader add a reason to a missed Sunday and retains note history',async()=>{
         const {t,owner,ids,commitment}=await fixture();
         const c=await commitment({gatheringDate:'2026-08-02'});
         await owner.mutation(api.crm.resolveCommitment,{commitmentId:c!._id,resolution:'no_show'});
         await t.run(async ctx=>{
-            await ctx.db.insert('crm_users',{external_auth_id:'https://fixture.example|leader',person_id:ids.leader,role:'leader',status:'active',created_at:stamp,updated_at:stamp});
+            await ctx.db.insert('crm_users',{external_auth_id:'https://fixture.example|leader',person_id:ids.leader,role:'leader',can_view_confidential:true,status:'active',created_at:stamp,updated_at:stamp});
         });
         const leader=t.withIdentity({tokenIdentifier:'https://fixture.example|leader',issuer:'https://fixture.example',subject:'leader'});
         await expect(leader.mutation(api.crm.updateMissedSundayReason,{commitmentId:c!._id,note:'Should not be allowed yet'})).rejects.toThrow();

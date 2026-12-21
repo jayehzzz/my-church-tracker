@@ -1539,7 +1539,7 @@ export const completeTask = mutationFor("crm:completeTask")({
                 gatheringType: normalizedCommitment.gatheringType!,
                 gatheringDate: normalizedCommitment.gatheringDate!,
                 response: normalizedCommitment.response,
-                note: args.commitmentNote ?? args.notes,
+                note: args.commitmentNote,
             });
             commitmentId = result.id;
             becameYes = result.becameYes;

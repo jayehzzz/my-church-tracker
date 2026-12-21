@@ -16,7 +16,7 @@ async function fixture() {
     const regular = await person("Regular");
     const outsider = await person("Outsider");
     for (const [name, role, personId] of [["owner", "owner", owner], ["a", "leader", leaderA], ["b", "leader", leaderB]] as const) {
-      await ctx.db.insert("crm_users", { external_auth_id: `https://identity.example/|${name}`, role, person_id: personId, status: "active", created_at: now, updated_at: now });
+      await ctx.db.insert("crm_users", { external_auth_id: `https://identity.example/|${name}`, role, person_id: personId, can_view_confidential: role === "owner", status: "active", created_at: now, updated_at: now });
     }
     const program = (code: string) => ctx.db.insert("meeting_programs", { code, name: code, meeting_type: "bacenta", category: "bacenta", default_format: "in_person", active: true, created_at: now, updated_at: now });
     const a = await program("Eastside");
@@ -54,7 +54,11 @@ describe("programme leadership and weekly attendance", () => {
     expect(absence).toMatchObject({ person_id: ids.regular, status: "absent", expected_regular: true });
     const followUps = await as("a").query(api.meetingFollowUps.getForProgram, { programId: ids.a });
     expect(followUps.rows).toHaveLength(1);
-    await as("a").mutation(api.meetingFollowUps.setAbsenceReason, { meetingId: meeting!._id, personId: ids.regular, absenceReason: "On holiday" });
+    const reason = { meetingId: meeting!._id, personId: ids.regular, absenceReason: "On holiday" };
+    await expect(as("a").mutation(api.meetingFollowUps.setAbsenceReason, reason)).rejects.toThrow(/FORBIDDEN/);
+    await as("owner").mutation(api.meetingFollowUps.setAbsenceReason, reason);
+    expect((await as("owner").query(api.meetingFollowUps.getForProgram, { programId: ids.a })).rows[0].absence_reason).toBe("On holiday");
+    expect(JSON.stringify(await as("a").query(api.meetingFollowUps.getForProgram, { programId: ids.a }))).not.toContain("On holiday");
     const task = await as("a").mutation(api.meetingFollowUps.createTask, { meetingId: meeting!._id, personId: ids.regular, assignedLeaderId: ids.leaderA, dueDate: "2026-09-26" });
     expect(task?.meeting_id).toBe(meeting!._id);
     expect((await as("a").query(api.meetingFollowUps.getForProgram, { programId: ids.a })).openTasks).toHaveLength(1);
@@ -66,7 +70,7 @@ describe("programme leadership and weekly attendance", () => {
     await as("a").mutation(api.meetings.record, { id: meeting!._id, program_id: ids.a, meeting_type: "bacenta", meeting_date: "2026-09-24", attendanceData: [{ person_id: ids.regular, status: "present" }], markComplete: true });
     const [corrected] = await as("a").query(api.meetings.getAttendees, { meetingId: meeting!._id });
     expect(corrected).toMatchObject({ status: "present", expected_regular: true });
-    expect(corrected.absence_reason).toBeUndefined();
+    expect((await t.run(ctx => ctx.db.get(corrected._id)))?.absence_reason).toBeUndefined();
     expect((await as("a").query(api.meetingFollowUps.getForProgram, { programId: ids.a })).tasks.map(item => item._id)).toEqual([task!._id]);
     await expect(as("b").query(api.meetingFollowUps.getForProgram, { programId: ids.a })).rejects.toThrow();
     await expect(as("b").mutation(api.meetingFollowUps.createTask, { meetingId: meeting!._id, personId: ids.regular, assignedLeaderId: ids.leaderB, dueDate: "2026-09-26" })).rejects.toThrow();
@@ -99,4 +103,18 @@ it('lets a Bacenta leader add a newcomer without a surname and keeps the profile
   expect(guest).toMatchObject({ first_name: 'Ama', last_name: '', surname_status: 'missing', member_status: 'guest' });
   expect((await as('a').query(api.people.getAll, {})).map(person => person._id)).toContain(guest!._id);
   expect((await t.run(ctx => ctx.db.query('follow_up_assignments').collect())).find(row => row.person_id === guest!._id)?.assigned_leader_id).toBe(ids.leaderA);
+});
+
+it("keeps a leader's own profile read-only even when listed on the roster", async () => {
+  const { t, ids, as } = await fixture();
+  await as("a").mutation(api.meetingPrograms.syncPeople, { programId: ids.a, leaderIds: [ids.leaderA], memberIds: [ids.leaderA, ids.regular] });
+  await expect(as("a").mutation(api.people.update, { id: ids.leaderA, first_name: "Changed" })).rejects.toThrow(/FORBIDDEN/);
+  expect((await t.run(ctx => ctx.db.get(ids.leaderA)))?.first_name).toBe("Leader A");
+  await as("a").mutation(api.people.update, { id: ids.regular, first_name: "Updated" });
+  const recorded = await as("a").mutation(api.meetings.record, {
+    program_id: ids.a, meeting_type: "bacenta", meeting_date: "2026-09-24", markComplete: true,
+    attendanceData: [{ person_id: ids.leaderA, status: "present" }],
+  });
+  expect(recorded?.attendee_ids).toContain(ids.leaderA);
+  await expect(as("a").mutation(api.evangelism.update, { id: ids.leaderA, first_name: "Changed" })).rejects.toThrow(/FORBIDDEN/);
 });

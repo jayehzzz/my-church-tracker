@@ -19,10 +19,13 @@ beforeEach(() => {
   window.history.replaceState({}, '', '/');
   const storage = new Map();
   vi.stubGlobal('localStorage', {
+    get length() { return storage.size; },
+    key: i => Array.from(storage.keys())[i],
+    removeItem: key => storage.delete(key),
     getItem: key => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, String(value)),
   });
-  mocks.Auth0Client.mockImplementation(() => mocks.auth);
+  mocks.Auth0Client.mockImplementation(function Auth0Client() { return mocks.auth; });
   mocks.auth.checkSession.mockResolvedValue(undefined);
   mocks.auth.isAuthenticated.mockResolvedValue(true);
   mocks.auth.getTokenSilently.mockResolvedValue({ id_token: 'verified-by-convex', access_token: 'not-the-id-token' });
@@ -141,4 +144,34 @@ describe('sign-in session lifecycle (mocked provider)', () => {
     expect(mocks.query).not.toHaveBeenCalled();
     expect(get(controller.session)).toMatchObject({ status: 'access-denied', user: null });
   });
+});
+
+it.each(['logout', 'revocation'])('clears only address caches on startup and %s', async reason => {
+  const legacy = 'church-tracker:geocode:v1:test road';
+  localStorage.setItem('theme', 'dark');
+  localStorage.setItem(legacy, 'old pin');
+  controller = await import('./session.js');
+  await controller.initializeSession();
+  expect(localStorage.getItem(legacy)).toBeNull();
+  const { geocodeAddress } = await import('../services/geocodingService.js');
+  const fetchImpl = vi.fn(async () => ({ ok: true, json: async () => [{ lat: '50', lon: '1' }] }));
+  const lookup = () => geocodeAddress('Test Road', { fetchImpl, minIntervalMs: 0 });
+  await lookup();
+  await lookup();
+  expect(fetchImpl).toHaveBeenCalledOnce();
+  expect(localStorage.getItem(legacy)).toBeNull();
+  localStorage.setItem(legacy, 'old pin');
+  localStorage.setItem('church-tracker:geocode:other', 'old pin');
+  if (reason === 'revocation') {
+    mocks.query.mockRejectedValueOnce(new Error('ACCOUNT_NOT_APPROVED'));
+    await vi.advanceTimersByTimeAsync(60_000);
+  } else {
+    mocks.auth.logout.mockRejectedValueOnce(new Error('offline'));
+    await controller.signOut();
+  }
+  expect(localStorage.getItem(legacy)).toBeNull();
+  expect(localStorage.getItem('church-tracker:geocode:other')).toBeNull();
+  expect(localStorage.getItem('theme')).toBe('dark');
+  await lookup();
+  expect(fetchImpl).toHaveBeenCalledTimes(2);
 });

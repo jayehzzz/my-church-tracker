@@ -50,9 +50,10 @@ export function sundayConfirmationRows({ people = [], assignments = [], commitme
     }).sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// Must be identical for callers with and without access to confidential notes.
 export function sundayResponseVersion(commitment, plan) {
   return JSON.stringify([
-    commitment ? [commitment._id || commitment.id, commitment.updated_at, commitment.correction_revision || 0, commitment.history?.length || 0, commitment.response, commitment.resolution, commitment.confirmation_note || null, commitment.resolution_note || null] : null,
+    commitment ? [commitment._id || commitment.id, commitment.updated_at, commitment.correction_revision || 0, commitment.history?.length || 0, commitment.response, commitment.resolution] : null,
     plan ? [plan._id || plan.id, plan.updated_at, plan.status] : null,
   ]);
 }

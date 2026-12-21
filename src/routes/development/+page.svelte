@@ -7,7 +7,7 @@
   let drilldown = $state(null);
   import FullscreenWrapper from "$lib/components/ui/FullscreenWrapper.svelte";
   import { onMount } from 'svelte';
-  import { page } from '$app/stores';
+  import { page } from '$app/state';
   import { goto, beforeNavigate } from '$app/navigation';
   import DashboardLayout from '$lib/components/layout/DashboardLayout.svelte';
   import Modal from '$lib/components/ui/Modal.svelte';
@@ -29,12 +29,12 @@
   const careAllowed=$derived(demo||Boolean($session.user?.canViewConfidential));
   const givingAllowed=$derived(demo||Boolean($session.user?.canViewGiving));
   const allowed=$derived(careAllowed||givingAllowed);
-  const personId=$derived($page.url.searchParams.get('person')||'');
-  const compareId=$derived($page.url.searchParams.get('compare')||'');
-  const mode=$derived($page.url.searchParams.get('period')||($page.url.searchParams.has('from')?'custom':'three'));
-  const range=$derived.by(()=>{const fallback=developmentPeriod(mode);return {from:$page.url.searchParams.get('from')||fallback.from,to:$page.url.searchParams.get('to')||fallback.to};});
+  const personId=$derived(page.url.searchParams.get('person')||'');
+  const compareId=$derived(page.url.searchParams.get('compare')||'');
+  const mode=$derived(page.url.searchParams.get('period')||(page.url.searchParams.has('from')?'custom':'three'));
+  const range=$derived.by(()=>{const fallback=developmentPeriod(mode);return {from:page.url.searchParams.get('from')||fallback.from,to:page.url.searchParams.get('to')||fallback.to};});
   const validRange=$derived(validDate(range.from)&&validDate(range.to)&&range.from<=range.to&&range.to<=todayDate()&&Number(range.to.slice(0,4))-Number(range.from.slice(0,4))<10);
-  const selectedPrograms=$derived($page.url.searchParams.has('programs')?($page.url.searchParams.get('programs')||'').split(',').filter(Boolean):null);
+  const selectedPrograms=$derived(page.url.searchParams.has('programs')?(page.url.searchParams.get('programs')||'').split(',').filter(Boolean):null);
   const selected=$derived(profiles.find(p=>String(p.person._id||p.person.id)===personId));
   const comparison=$derived(profiles.find(p=>String(p.person._id||p.person.id)===compareId));
   const evidence=$derived(selected&&validRange?developmentEvidence(selected,range,selectedPrograms):null);
@@ -60,7 +60,7 @@
   const metric=axis=>axis[basis].offered?`${axis[basis].attended} / ${axis[basis].offered} ${basis} · ${Math.round(axis[basis].attended/axis[basis].offered*100)}%`:'N/A · no known registers';
   const outreachMetrics=[{key:'collected',label:'Outreach contacts collected'},{key:'brought',label:'People brought · first Sunday visit'},{key:'returned',label:'Of those visitors, returned'}];
   const outreachMax=$derived(Math.max(1,...outreachMetrics.flatMap(m=>[evidence?.outreach[m.key]||0,otherEvidence?.outreach[m.key]||0])));
-  async function navigate(values,replaceState=false){const url=new URL($page.url);for(const [key,value] of Object.entries(values)){value===null?url.searchParams.delete(key):url.searchParams.set(key,value);}await goto(url,{noScroll:true,keepFocus:true,replaceState});}
+  async function navigate(values,replaceState=false){const url=new URL(page.url);for(const [key,value] of Object.entries(values)){value===null?url.searchParams.delete(key):url.searchParams.set(key,value);}await goto(url,{noScroll:true,keepFocus:true,replaceState});}
   function choosePerson(value){navigate({person:value||null,compare:value===compareId?null:compareId||null});}
   function choosePeriod(value){periodOpen=false;rangeError='';if(value==='custom'){customFrom=range.from;customTo=range.to;customOpen=true;return;}customOpen=false;const r=developmentPeriod(value);navigate({period:value,...r});}
   function applyRange(){if(!validDate(customFrom)||!validDate(customTo)||customFrom>customTo||customTo>todayDate()||Number(customTo.slice(0,4))-Number(customFrom.slice(0,4))>=10){rangeError='Choose valid dates up to today, within a ten-year range.';return;}rangeError='';customOpen=false;navigate({period:'custom',from:customFrom,to:customTo});}

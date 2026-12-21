@@ -344,7 +344,7 @@
           </section>
         {:else}
           {#if sundayListError}<p role="alert" class="text-sm text-destructive">{sundayListError}</p>{/if}
-          <SundayConfirmationList rows={sundayDashboard?.sunday_confirmation_roster ?? null} serviceDate={sundayListDate} {saving} onRespond={saveSundayResponse} onOpen={openPerson} onCorrect={commitment => goto(`/people/${encodeURIComponent(commitment.person_id)}`)} onDateChange={changeSundayListDate} />
+          <SundayConfirmationList confidential={$session.user?.canViewConfidential === true} rows={sundayDashboard?.sunday_confirmation_roster ?? null} serviceDate={sundayListDate} {saving} onRespond={saveSundayResponse} onOpen={openPerson} onCorrect={commitment => goto(`/people/${encodeURIComponent(commitment.person_id)}`)} onDateChange={changeSundayListDate} />
           <ExpectedGuests rows={sundayDashboard?.guest_invitations ?? null} serviceDate={sundayListDate} forecast={sundayDashboard?.attendance_forecast || {}} today={today()} onOpen={openPerson} />
           <p class="text-sm text-muted-foreground">Actual attendance comes from the church register. Open a person's history for Sunday corrections and cancellation details.</p>
         {/if}

@@ -79,9 +79,9 @@ describe("expected guests without outreach", () => {
     const future = await create(); await expect(update(future, { state: "no_show" })).rejects.toThrow(/after the Sunday/);
     await expect(update(cancelled)).rejects.toThrow(/changed/);
   });
-  it("enforces owner/admin writes, approved/scoped reads and corrected-history visibility without care access", async () => {
+  it("enforces owner/admin writes, approved/scoped reads and redacts notes across invitation history", async () => {
     const { as, owner, ids, create, update } = await fixture();
-    const own = await create(), outside = await create({ leaderId: ids.other });
+    const own = await create({ note: "Private invitation" }), outside = await create({ leaderId: ids.other });
     expect((await as("leader").query(api.crm.getDashboard, { serviceDate: "2026-10-04" })).guest_invitations.map(row => row._id)).toEqual([own!._id]);
     expect((await as("other").query(api.crm.getDashboard, { serviceDate: "2026-10-04" })).guest_invitations.map(row => row._id)).toEqual([outside!._id]);
     await expect(as("leader").mutation(api.expectedGuests.update, { invitationId: own!._id, expectedVersion: guestInvitationVersion(own), serviceDate: "2026-10-04", nameUnknown: true, inviterId: ids.layla, state: "cancelled", reportSource: "inviter_report", changeReason: "Spoofed owner" })).rejects.toThrow(/FORBIDDEN/);
@@ -89,7 +89,20 @@ describe("expected guests without outreach", () => {
     await expect(as("unapproved").mutation(api.expectedGuests.link, { invitationId: own!._id, expectedVersion: guestInvitationVersion(own), personId: ids.guest, changeReason: "Unauthorised" })).rejects.toThrow();
     await update(own, { state: "cancelled", changeReason: "Inviter cancelled transport" });
     const adminRows = (await as("admin").query(api.crm.getDashboard, { serviceDate: "2026-10-04" })).guest_invitations;
-    expect(adminRows.find(row => row._id === own!._id)!.history.at(-1)!.change_reason).toBe("Inviter cancelled transport");
+    const leaderRows = (await as("leader").query(api.crm.getDashboard, { serviceDate: "2026-10-04" })).guest_invitations;
+    for (const rows of [adminRows, leaderRows]) {
+      expect(rows.find(row => row._id === own!._id)?.state).toBe("cancelled");
+      expect(JSON.stringify(rows)).not.toMatch(/Inviter cancelled transport|Private invitation/);
+    }
+    const visible = (await owner.query(api.crm.getDashboard, { serviceDate: "2026-10-04" })).guest_invitations;
+    expect(visible.find(row => row._id === own!._id)!.history.at(-1)!.change_reason).toBe("Inviter cancelled transport");
+    const correction = { invitationId: own!._id, expectedVersion: guestInvitationVersion(adminRows.find(row => row._id === own!._id)),
+      serviceDate: "2026-10-04", nameUnknown: true, inviterId: ids.layla, state: "coming" as const,
+      reportSource: "inviter_report" as const, changeReason: "Corrected state" };
+    await expect(as("admin").mutation(api.expectedGuests.update, { ...correction, note: "overwrite" })).rejects.toThrow(/FORBIDDEN/);
+    const corrected = await as("admin").mutation(api.expectedGuests.update, correction);
+    expect(JSON.stringify(corrected)).not.toContain("Private invitation");
+    expect((await owner.query(api.crm.getDashboard, { serviceDate: "2026-10-04" })).guest_invitations.find(row => row._id === own!._id)?.note).toBe("Private invitation");
     await expect(owner.mutation(api.expectedGuests.create, { serviceDate: "2026-10-04", nameUnknown: true, state: "coming", reportSource: "guest_report" })).rejects.toThrow(/unnamed guest/);
   });
   it("deduplicates actual check-ins, reconciles register corrections and rejects invitation shortcuts", async () => {

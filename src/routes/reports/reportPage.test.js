@@ -20,6 +20,7 @@ it('opens Series B average through zero months to exact source and keeps CSV sta
   const { default: Page } = await import('./+page.svelte');
   const view = render(Page);
   await waitFor(() => expect(view.getByRole('button', { name: 'Inspect New Contacts' })).toBeInTheDocument());
+  expect(view.getByRole('button', { name: 'Download monthly summary CSV' })).toBeEnabled();
   await fireEvent.change(view.getByLabelText('Records to download'), { target: { value: 'contacts' } });
   await fireEvent.change(view.getByLabelText('Person'), { target: { value: '' } });
   const typeBefore = view.getByLabelText('Records to download').value;

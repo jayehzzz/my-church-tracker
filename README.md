@@ -60,7 +60,7 @@ copy of the church data and a permanent website link.
 Follow these steps to set up the project locally on your machine.
 
 ### Prerequisites
-*   Node.js 18 or newer
+*   Node.js 24 recommended to match CI and Vercel (minimum 22.17)
 *   Git
 *   A non-production Convex development deployment for live local work
 
@@ -102,13 +102,26 @@ For end-to-end browser workflows, run `npm run test:e2e`. Preview deployments us
 deployment; production release requires separately configured Vercel and Convex
 production environments. Local development never deploys or releases production.
 
-For realistic testing against a disposable full copy of the live church data,
-explicitly run `npm run rehearsal:refresh` when you want to replace the Practice
-records with a new copy. Run `npm run dev:rehearsal` to open it and keep your test
-edits. Rehearsal uses
-the isolated `standing-mongoose-699` Convex deployment; see
-`.agent/workflows/environments.md` and `docs/recovery.md` for the safeguards and
-refresh procedure.
+### Hosting your own church on Vercel
+
+Use separate Convex deployments for Practice and Live. Set both public pins in
+**both** Vercel environments before building. Set `VITE_REHEARSAL_CONVEX_URL` to
+your Practice HTTPS origin and `VITE_LIVE_CONVEX_URL` to your Live HTTPS origin.
+Use distinct hosts without paths. Configure Auth0 for your own domains and
+deploy the matching Convex functions to each database.
+
+| Variable | Preview | Production |
+| --- | --- | --- |
+| `VITE_APP_ENV` | `staging` | `production` |
+| `VITE_APP_MODE` | `live` | `live` |
+| `VITE_APP_VARIANT` | `rehearsal` | Leave unset |
+| `VITE_CONVEX_URL` | Your Practice URL | Your Live URL |
+
+Without either pin, the original project's Practice safeguards remain in effect.
+Supplying just one pin or using the same host for both disables the connection.
+The repository's backup and rehearsal refresh scripts are specific to the
+original installation. Do not use them for your own deployment. The original
+maintainer's workflow is in [Practice](docs/practice-workflow.md).
 
 Recovery is provider-managed Convex Backup & Restore and must include file
 storage for service photos. Follow [the recovery guide](docs/recovery.md) for

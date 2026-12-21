@@ -39,6 +39,7 @@
     return new Date(`${value}T00:00:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
   }
   function displayedReason(commitment) {
+    if (!onEditReason) return "";
     const note = commitment?.resolution_note?.trim();
     return !note || note === 'Not in the recorded Sunday attendance.' ? 'Reason not recorded' : note;
   }
@@ -81,9 +82,9 @@
               <p class="mt-1 text-sm text-muted-foreground">Missed {row.missed_count} {row.missed_count === 1 ? 'Sunday' : 'Sundays'} in the last four completed Sundays · latest {dateLabel(latest?.gathering_date)}</p>
               <p class="mt-1 text-xs text-muted-foreground">Worker: {personName(row.assigned_leader)}{nextTask ? ` · ${String(nextTask.task_type || 'Follow-up').replaceAll('_', ' ')} due ${dateLabel(nextTask.due_date)}` : ' · No next call planned'}</p>
               <details class="mt-3 text-sm"><summary class="cursor-pointer text-muted-foreground">Dates, reason and corrections</summary>
-                <p class="mt-2 text-foreground">Reason: {displayedReason(latest)}</p>
+                {#if onEditReason}<p class="mt-2 text-foreground">Reason: {displayedReason(latest)}</p>{/if}
                 <p class="mt-1 text-xs text-muted-foreground">Missed: {row.missed_sundays.map(item => dateLabel(item.gathering_date)).join(' · ')}</p>
-                <div class="mt-2 flex flex-wrap gap-2"><Button size="sm" variant="secondary" onclick={() => onEditReason(latest)}>{displayedReason(latest) === 'Reason not recorded' ? 'Add reason' : 'Edit reason'}</Button><Button size="sm" variant="ghost" onclick={() => onCorrect(latest, 'mistake')}>Correct result</Button></div>
+                <div class="mt-2 flex flex-wrap gap-2">{#if onEditReason}<Button size="sm" variant="secondary" onclick={() => onEditReason(latest)}>{displayedReason(latest) === 'Reason not recorded' ? 'Add reason' : 'Edit reason'}</Button>{/if}<Button size="sm" variant="ghost" onclick={() => onCorrect(latest, 'mistake')}>Correct result</Button></div>
               </details>
             </div>
             <div class="flex shrink-0 flex-wrap gap-2">
@@ -106,9 +107,9 @@
           <div class="min-w-0">
             <button type="button" class="font-semibold text-foreground hover:underline" onclick={() => onOpen(row.person.person)}>{personName(row.person.person)}</button>
             <p class="mt-0.5 text-sm text-muted-foreground">{dateLabel(row.commitment.gathering_date)} · Worker: {personName(row.person.assigned_leader)}</p>
-            <p class="mt-1 text-sm text-foreground">Reason: {displayedReason(row.commitment)}</p>
+            {#if onEditReason}<p class="mt-1 text-sm text-foreground">Reason: {displayedReason(row.commitment)}</p>{/if}
           </div>
-          <div class="flex gap-2"><Button size="sm" variant="secondary" onclick={() => onEditReason(row.commitment)}>{displayedReason(row.commitment) === 'Reason not recorded' ? 'Add reason' : 'Edit reason'}</Button><Button size="sm" variant="ghost" onclick={() => onCorrect(row.commitment, 'mistake')}>Correct result</Button></div>
+          <div class="flex gap-2">{#if onEditReason}<Button size="sm" variant="secondary" onclick={() => onEditReason(row.commitment)}>{displayedReason(row.commitment) === 'Reason not recorded' ? 'Add reason' : 'Edit reason'}</Button>{/if}<Button size="sm" variant="ghost" onclick={() => onCorrect(row.commitment, 'mistake')}>Correct result</Button></div>
         </article>
       {/each}
     </div>

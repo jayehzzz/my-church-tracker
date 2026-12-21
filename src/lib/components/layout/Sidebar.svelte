@@ -20,7 +20,7 @@
     sidebarVisible,
     mobileSidebarVisible,
   } from "$lib/stores/navigationStore";
-  import { page } from "$app/stores";
+  import { page } from "$app/state";
   import { onMount } from "svelte";
   import { session } from "$lib/auth/session.js";
   import { navigationGroups } from "$lib/config/navigation.js";
@@ -38,7 +38,7 @@
         ...group,
         items: group.items.filter(canShowItem).map((item) => ({
           ...item,
-          active: $page.url.pathname === item.href,
+          active: page.url.pathname === item.href,
         })),
       }))
       .filter((group) => group.items.length > 0),

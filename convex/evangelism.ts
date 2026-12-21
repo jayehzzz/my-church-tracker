@@ -400,14 +400,6 @@ export const update = mutationFor("evangelism:update")({
     },
 });
 
-export const remove = mutationFor("evangelism:remove")({
-    args: { id: v.id("people") },
-    handler: async (ctx, args) => {
-        await ctx.db.delete(args.id);
-        return { success: true };
-    },
-});
-
 async function markAsJoinedChurchHandler(ctx: any, id: any) {
     const now = new Date().toISOString();
     const today = now.split('T')[0];

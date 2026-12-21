@@ -1,4 +1,5 @@
 <script>
+  import MonthlySummaryExport from '../../../src/routes/reports/MonthlySummaryExport.svelte';
   import JourneyOverview from '$lib/components/crm/JourneyOverview.svelte';
   import { getJourneyOverview } from '$lib/services/followUpCrmService.js';
   import { getDashboardKPIs } from '$lib/services/dashboardService.js';
@@ -66,7 +67,11 @@
       {#each state.meetings as meeting}<p>Meeting {meeting.meeting_date}: total {meeting.attendance_count}, unnamed {meeting.unnamed_guests_count}</p>{/each}
       {#each state.history as item}<p>History {item.follow_up_date}: {item.notes || item.outcome}</p>{/each}
     </div>
-    {#if checkFirstTimers && firstKpi}<p role="status" aria-label="Overview First timers">{firstKpi.title}: {firstKpi.value}</p><JourneyOverview data={journey} firstTimersOnly />{/if}
+    {#if checkFirstTimers && firstKpi}
+      <p role="status" aria-label="Overview First timers">{firstKpi.title}: {firstKpi.value}</p>
+      <MonthlySummaryExport range={{ startDate: '2026-08-01', endDate: '2026-09-30' }} />
+      <JourneyOverview data={journey} firstTimersOnly />
+    {/if}
     <ExpectedGuests rows={guestRows} serviceDate="2026-10-18" today="2026-10-19" canManage={true} forecast={guestForecast} onChanged={refreshGuests} />
     <ServiceForm bind:isOpen={serviceOpen} service={newService ? null : {...state.services[0],id:state.services[0]._id}} serviceRecords={state.services} onsave={refresh} />
     <MeetingForm bind:isOpen={meetingOpen} people={mappedPeople} initialOneOff={true} onsave={refresh} />

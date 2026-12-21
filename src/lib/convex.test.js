@@ -6,6 +6,8 @@ async function loadConfiguration(environment) {
   vi.stubEnv("VITE_APP_ENV", environment.name);
   vi.stubEnv("VITE_APP_MODE", environment.mode);
   vi.stubEnv("VITE_APP_VARIANT", environment.variant || "");
+  vi.stubEnv("VITE_REHEARSAL_CONVEX_URL", environment.practice || "");
+  vi.stubEnv("VITE_LIVE_CONVEX_URL", environment.live || "");
   vi.stubEnv("HOSTING_ENV", environment.hosting || "");
   return await import("./convex.js");
 }
@@ -19,6 +21,12 @@ describe("shared Convex environment configuration", () => {
 
     expect(config.getDataSource()).toBe("unavailable");
     expect((await people.getAll()).error?.message).toMatch(/No Convex deployment/);
+  });
+
+  it("allows a loopback backend only for local development", async () => {
+    const url = "http://127.0.0.1:3210";
+    expect((await loadConfiguration({ url, name: "development", mode: "live" })).getDataSource()).toBe("convex");
+    expect((await loadConfiguration({ url, name: "production", mode: "live" })).getDataSource()).toBe("unavailable");
   });
 
   it("allows demo only when it is explicitly selected for development", async () => {
@@ -68,7 +76,7 @@ describe("shared Convex environment configuration", () => {
     expect(config.getDataSource()).toBe("unavailable");
     expect(config.isConvexConfigured()).toBe(false);
     expect(config.isRehearsalMode()).toBe(false);
-    expect(config.getConfigurationError()).toMatch(/pinned standing-mongoose-699/);
+    expect(config.getConfigurationError()).toMatch(/pinned Practice/);
   });
 
   it.each(["development", "staging"])("rejects the live deployment in %s", async name => {
@@ -80,7 +88,7 @@ describe("shared Convex environment configuration", () => {
 
     expect(config.getDataSource()).toBe("unavailable");
     expect(config.isRehearsalMode()).toBe(false);
-    expect(config.getConfigurationError()).toMatch(/live elated-bee-284/);
+    expect(config.getConfigurationError()).toMatch(/live Convex/);
   });
 
   it("does not label production as Practice even when pointed at the Practice deployment", async () => {
@@ -170,5 +178,33 @@ describe("shared Convex environment configuration", () => {
 
     expect(config.getDataSource()).toBe("unavailable");
     expect(config.getConfigurationError()).toMatch(/Vercel Development/);
+  });
+});
+
+describe("self-hosted deployment pins", () => {
+  const practice = "https://other-practice.convex.cloud";
+  const live = "https://other-live.convex.cloud";
+  const preview = { practice, live, hosting: "preview", name: "staging", mode: "live", variant: "rehearsal", url: practice };
+  const production = { practice, live, hosting: "production", name: "production", mode: "live", url: live };
+
+  it("labels an independent church's Preview and accepts its separate Production", async () => {
+    expect((await loadConfiguration({ ...preview, url: practice + "/" })).isRehearsalMode()).toBe(true);
+    const config = await loadConfiguration(production);
+    expect(config.getDataSource()).toBe("convex");
+    expect(config.isRehearsalMode()).toBe(false);
+  });
+
+  it.each([
+    { ...preview, live: "" }, { ...preview, practice: "" }, { ...preview, live: practice },
+    { ...preview, url: live }, { ...preview, url: practice + "/path" }, { ...preview, variant: "" },
+    { ...preview, practice: "https://elated-bee-284.convex.cloud", url: "https://elated-bee-284.convex.cloud" },
+    { ...preview, live: "http://other-live.convex.cloud" }, { ...production, url: practice },
+    { ...production, url: "https://unrelated.convex.cloud" }, { ...preview, hosting: "production" },
+    { ...preview, hosting: "", variant: "", url: live },
+  ])("disables both clients for mismatched settings %#", async settings => {
+    const config = await loadConfiguration(settings);
+    expect(config.getDataSource()).toBe("unavailable");
+    expect(config.getConvexHttpClient()).toBeNull();
+    expect(await config.getConvexClient()).toBeNull();
   });
 });
