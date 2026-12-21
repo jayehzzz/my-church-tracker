@@ -25,7 +25,7 @@ beforeEach(() => {
     getItem: key => storage.get(key) ?? null,
     setItem: (key, value) => storage.set(key, String(value)),
   });
-  mocks.Auth0Client.mockImplementation(() => mocks.auth);
+  mocks.Auth0Client.mockImplementation(function Auth0Client() { return mocks.auth; });
   mocks.auth.checkSession.mockResolvedValue(undefined);
   mocks.auth.isAuthenticated.mockResolvedValue(true);
   mocks.auth.getTokenSilently.mockResolvedValue({ id_token: 'verified-by-convex', access_token: 'not-the-id-token' });
