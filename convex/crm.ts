@@ -1020,7 +1020,7 @@ export const getDashboard = queryFor("crm:getDashboard")({
             team_stats: teamStats,
             sunday_missed_history: sundayMissedHistory,
             recent_sunday_results: allSundayCommitments
-                .filter((commitment) => commitment.resolution !== "pending")
+                .filter((commitment) => !commitment.entered_in_error && commitment.resolution !== "pending")
                 .filter((commitment) => !args.leaderId || commitment.leader_id === args.leaderId)
                 .sort((a, b) => b.gathering_date.localeCompare(a.gathering_date))
                 .slice(0, 40)

@@ -62,6 +62,10 @@ describe("follow-up corrections", () => {
     await expect(as("worker").mutation(api.corrections.correctCommitment, commitmentArgs(attended, { response: "no" }))).rejects.toThrow(/FORBIDDEN/);
     const corrected = await as("owner").mutation(api.corrections.correctCommitment, commitmentArgs(attended, { response: "no" }));
     expect(corrected).toMatchObject({ response: "no", resolution: "attended" });
+    const results = async () => (await as("owner").query(api.crm.getDashboard, {})).recent_sunday_results;
+    expect(await results()).toMatchObject([{ _id: yes!._id, resolution: "attended" }]);
+    await as("owner").mutation(api.corrections.correctCommitment, commitmentArgs(corrected, { enteredInError: true }));
+    expect(await results()).toEqual([]);
     expect((await t.run(ctx => ctx.db.query("attendance").collect())).some(row => row.person_id === ids.person && row.service_id === service?._id)).toBe(true);
   });
 
