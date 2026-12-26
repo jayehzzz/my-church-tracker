@@ -650,7 +650,7 @@ function buildLocalDashboard({ leaderId, serviceDate, periodStart, periodEnd } =
     attendance_roster: attendanceRoster,
     sunday_confirmation_roster: sundayConfirmationRows({ people: allLocalPeople(state), assignments: state.assignments, commitments: state.commitments, plans: state.attendancePlans, serviceDate: targetSunday, leaderId }),
     recent_sunday_results: state.commitments
-      .filter((commitment) => commitment.gathering_type === "sunday_service" && commitment.resolution !== "pending")
+      .filter((commitment) => !commitment.entered_in_error && commitment.gathering_type === "sunday_service" && commitment.resolution !== "pending")
       .filter((commitment) => !leaderId || String(commitment.leader_id) === String(leaderId))
       .map((commitment) => enrichCommitment(commitment, state))
       .sort((a, b) => String(b.gathering_date).localeCompare(String(a.gathering_date)))
