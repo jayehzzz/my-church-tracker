@@ -70,6 +70,17 @@ export async function getById(id) {
   }
 }
 
+export async function getForEdit(id) {
+  const client = getClient();
+  if (!client || !isConvexId(id) || isDemoMode()) return unavailable();
+  try {
+    const data = await withTimeout(client.query(api.services.getForEdit, { id }), 8000);
+    return { data, error: null };
+  } catch (error) {
+    return { data: null, error };
+  }
+}
+
 export async function create(serviceData) {
   const client = getClient();
   if (!client) {

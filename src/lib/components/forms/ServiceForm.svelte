@@ -20,7 +20,7 @@
   let template = $state(null);
   let templateLoading = $state(false);
   let templateError = $state('');
-  let templateRequest = 0;
+  let setupRequest = 0;
   const usualIds = $derived(new Set(template?.expected_person_ids || []));
   let confirmedIds = $state(new Set());
   let guestInvitations = $state([]);
@@ -58,7 +58,12 @@
   let uploadError = $state(null);
   let initialFormSnapshot = $state("");
 
-  const mode = $derived(service?.id || service?._id ? "edit" : "create");
+  const editingId = $derived(service?.id || service?._id);
+  const mode = $derived(editingId ? "edit" : "create");
+  let editVersion = $state(null);
+  let initialAttendance = "";
+  let editLoadError = $state("");
+  const editPending = $derived(Boolean(editingId && !editVersion));
   const modalTitle = $derived(mode === "edit" ? "Update service record" : "Record service");
   const namedSummary = $derived(summarizeNamedAttendance(selectedPersonIds, attendanceMetadata, people));
   const resolvedCounts = $derived(resolveServiceCounts(formData, namedSummary));
@@ -103,22 +108,11 @@
   });
 
   $effect(() => {
-    if (!isOpen) { templateRequest++; attendanceRequest++; return; }
-    const nextFormData = service ? {
-      ...emptyForm(),
-      service_date: service.service_date || "",
-      service_type: service.service_type || "sunday_service",
-      service_time: service.service_time || "",
-      location: service.location || "",
-      sermon_topic: service.sermon_topic || "",
-      sermon_speaker: service.sermon_speaker || "",
-      total_attendance: valueString(service.total_attendance),
-      guests_count: valueString(service.guests_count),
-      salvation_decisions: valueString(service.salvation_decisions),
-      tithers_count: valueString(service.tithers_count),
-      notes: service.notes || "",
-    } : emptyForm();
-
+    if (!isOpen) { setupRequest++; attendanceRequest++; return; }
+    const nextFormData = emptyForm();
+    editVersion = null;
+    initialAttendance = "";
+    editLoadError = "";
     requestId = crypto.randomUUID();
     activeStep = 1;
     errors = {};
@@ -130,11 +124,7 @@
     guestInvitations = []; pendingInvitation = null; existingGuestId = ''; guestNotice = '';
     uploadError = null;
     formData = nextFormData;
-    photos = (service?.photos || []).map((url, index) => ({
-      id: service?.photo_ids?.[index] || null,
-      url,
-      isNew: false,
-    }));
+    photos = [];
     initialFormSnapshot = JSON.stringify(nextFormData);
     attendanceRequest++;
     attendanceDataLoaded = false;
@@ -145,14 +135,62 @@
     confirmedIds = new Set();
     confirmedLoadError = '';
     template = null; templateError = ''; templateLoading = false;
-    const key = ++templateRequest;
-    if (!service) void loadTemplate(key);
+    const key = ++setupRequest;
+    if (editingId) void loadEdit(editingId, key);
+    else void loadTemplate(key);
   });
+
+  // The list may already be stale. Use only its ID, then initialise the whole
+  // draft and its baseline from one read. Never refresh just the version.
+  async function loadEdit(id, key) {
+    editLoadError = "";
+    const failure = "The saved service and attendance could not be loaded. Retry before editing.";
+    let result;
+    try {
+      const servicesService = await import("$lib/services/servicesService");
+      result = await servicesService.getForEdit(id);
+    } catch {
+      if (key === setupRequest) editLoadError = failure;
+      return;
+    }
+    if (key !== setupRequest) return;
+    const { data, error } = result ?? {};
+    const saved = data?.service;
+    const records = data?.attendanceData;
+    if (error || saved?._id !== id || !Array.isArray(records) || records.some(row => !row?.person_id)
+      || !Array.isArray(data.photos) || typeof data.version !== "string" || !data.version.trim()) {
+      editLoadError = error?.data === "FORBIDDEN" ? "You don’t have permission to edit this service." : failure;
+      return;
+    }
+    const nextFormData = {
+      ...emptyForm(),
+      service_date: saved.service_date || "",
+      service_type: saved.service_type || "sunday_service",
+      service_time: saved.service_time || "",
+      location: saved.location || "",
+      sermon_topic: saved.sermon_topic || "",
+      sermon_speaker: saved.sermon_speaker || "",
+      total_attendance: valueString(saved.total_attendance),
+      guests_count: valueString(saved.guests_count),
+      salvation_decisions: valueString(saved.salvation_decisions),
+      tithers_count: valueString(saved.tithers_count),
+      notes: saved.notes || "",
+    };
+
+    formData = nextFormData;
+    initialFormSnapshot = JSON.stringify(nextFormData);
+    photos = data.photos;
+    selectedPersonIds = new Set(records.map(record => record.person_id));
+    attendanceMetadata = Object.fromEntries(records.map(record => [record.person_id, record]));
+    confirmedExistingIds = new Set(records.filter(record => record.explicit_first_visit).map(record => record.person_id));
+    initialAttendance = JSON.stringify(buildAttendanceData(selectedPersonIds, attendanceMetadata));
+    editVersion = data.version;
+  }
 
   async function loadTemplate(key) {
     templateLoading = true;
     const result = await templates.get();
-    if (key !== templateRequest) return;
+    if (key !== setupRequest) return;
     templateLoading = false;
     if (result.error) { templateError = 'Sunday defaults could not be loaded. Retry or continue with a blank setup.'; return; }
     template = result.data;
@@ -202,7 +240,6 @@
     const key = ++attendanceRequest;
     const serviceDate = formData.service_date;
     const serviceType = formData.service_type;
-    const editingId = mode === "edit" ? service?.id || service?._id : null;
     loadingPeople = true;
     attendanceDataLoaded = false;
     try {
@@ -221,26 +258,12 @@
         if (forecastResult.error) confirmedLoadError = 'Sunday guest invitations could not be loaded. You can still use the People directory.';
       }
       const attendanceService = await import("$lib/services/attendanceService");
-      const [historyResult, attendanceResult] = await Promise.all([
-        attendanceService.getAttendanceHistory(ids, serviceDate),
-        editingId ? attendanceService.getByService(editingId) : Promise.resolve(null),
-      ]);
+      const historyResult = await attendanceService.getAttendanceHistory(ids, serviceDate);
       if (key !== attendanceRequest) return;
       if (historyResult.error) throw historyResult.error;
       priorAttendance = historyResult.data || {};
 
-      if (editingId) {
-        if (attendanceResult.error) throw attendanceResult.error;
-        const records = attendanceResult.data || [];
-        selectedPersonIds = new Set(records.map((record) => record.person_id));
-        attendanceMetadata = Object.fromEntries(records.map((record) => [record.person_id, {
-          gave_tithe: Boolean(record.gave_tithe),
-          made_salvation_decision: Boolean(record.made_salvation_decision),
-          first_timer: Boolean(record.first_timer),
-          explicit_first_visit: Boolean(record.explicit_first_visit),
-        }]));
-        confirmedExistingIds = new Set(records.filter((record) => record.explicit_first_visit).map((record) => record.person_id));
-      } else {
+      if (!editingId) {
         selectedPersonIds = new Set();
         attendanceMetadata = {};
         if (serviceType === "sunday_service") {
@@ -305,15 +328,17 @@
     attendanceRequest++;
     loadingPeople = false;
     attendanceDataLoaded = false;
-    selectedPersonIds = new Set();
-    attendanceMetadata = {};
+    if (!editingId) {
+      selectedPersonIds = new Set();
+      attendanceMetadata = {};
+    }
     confirmedIds = new Set();
     confirmedLoadError = '';
     guestInvitations = []; pendingInvitation = null; showQuickAdd = false;
   }
 
   async function goToStep(step) {
-    if (templateLoading || loadingPeople || quickAddSaving) return;
+    if (editPending || templateLoading || loadingPeople || quickAddSaving) return;
     if (step > 1) {
       const setupErrors = validateServiceSetup(formData);
       if (Object.keys(setupErrors).length) {
@@ -427,7 +452,8 @@
   }
 
   async function handleCancel() {
-    const hasUnsavedChanges = JSON.stringify(formData) !== initialFormSnapshot || photos.some((photo) => photo.isNew);
+    const attendanceChanged = editVersion && JSON.stringify(buildAttendanceData(selectedPersonIds, attendanceMetadata)) !== initialAttendance;
+    const hasUnsavedChanges = attendanceChanged || JSON.stringify(formData) !== initialFormSnapshot || photos.some((photo) => photo.isNew);
     if (hasUnsavedChanges && !window.confirm("Discard unsaved service changes?")) return;
     const pendingPhotos = photos.filter((photo) => photo.isNew);
     if (pendingPhotos.length) {
@@ -443,7 +469,7 @@
   }
 
   async function handleSubmit() {
-    if (saving || quickAddSaving || loadingPeople || !attendanceDataLoaded) return;
+    if (editPending || saving || quickAddSaving || loadingPeople || !attendanceDataLoaded) return;
     const setupErrors = validateServiceSetup(formData);
     if (Object.keys(setupErrors).length) {
       errors = setupErrors;
@@ -463,8 +489,7 @@
     try {
       const servicesService = await import("$lib/services/servicesService");
       const result = await servicesService.record({
-        id: service?.id || service?._id,
-        request_id: requestId,
+        ...(editingId ? { id: editingId, expectedRegisterVersion: editVersion } : { request_id: requestId }),
         service_date: formData.service_date,
         service_type: formData.service_type,
         service_time: formData.service_time || undefined,
@@ -510,12 +535,20 @@
       <div class="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-sm text-destructive" role="alert">{errors.submit}</div>
     {/if}
 
-    {#if activeStep === 1}
+    {#if editPending}
+      {#if editLoadError}
+        <div role="alert" class="text-sm text-destructive">{editLoadError}
+          <div class="mt-2"><Button size="sm" variant="secondary" onclick={() => loadEdit(editingId, ++setupRequest)}>Retry attendance</Button></div>
+        </div>
+      {:else}
+        <p role="status" class="text-sm text-muted-foreground">Loading saved service and attendance…</p>
+      {/if}
+    {:else if activeStep === 1}
       <section class="space-y-5" aria-labelledby="service-setup-title">
         <div><h3 id="service-setup-title" class="text-base font-semibold text-foreground">Set up the service</h3><p class="mt-1 text-sm text-muted-foreground">Start with the essentials. Attendance and outcomes come next.</p></div>
 
         {#if templateLoading}<p role="status" class="text-sm text-muted-foreground">Loading Sunday defaults…</p>{/if}
-        {#if templateError}<div role="alert" class="text-sm text-destructive">{templateError}<div class="mt-2 flex gap-2"><Button size="sm" variant="secondary" onclick={() => loadTemplate(++templateRequest)}>Retry defaults</Button><Button size="sm" variant="ghost" onclick={() => templateError = ''}>Use blank setup</Button></div></div>{/if}
+        {#if templateError}<div role="alert" class="text-sm text-destructive">{templateError}<div class="mt-2 flex gap-2"><Button size="sm" variant="secondary" onclick={() => loadTemplate(++setupRequest)}>Retry defaults</Button><Button size="sm" variant="ghost" onclick={() => templateError = ''}>Use blank setup</Button></div></div>{/if}
         {#if formData.service_type === 'sunday_service'}<p class="text-sm text-muted-foreground">Use the Sunday the service was held, even when entering attendance on Monday. New records start with the most recent Sunday; if it is already recorded, the next unrecorded Sunday is suggested.</p>{/if}
         {#if template && formData.service_type === 'sunday_service'}<p class="text-sm text-muted-foreground">Sunday defaults loaded · {usualIds.size} usual {usualIds.size === 1 ? 'person' : 'people'}. You can change the time or venue for this service.</p>{/if}
         <fieldset disabled={templateLoading} class="rounded-xl border border-border bg-card p-4">
@@ -659,7 +692,7 @@
       <div class="flex gap-2">
         {#if activeStep > 1}<Button variant="secondary" onclick={() => goToStep(activeStep - 1)} disabled={saving}>Back</Button>{/if}
         {#if activeStep < 3}
-          <Button onclick={() => goToStep(activeStep + 1)} disabled={saving || loadingPeople}>{activeStep === 1 ? "Continue to attendance" : "Review service"}</Button>
+          <Button onclick={() => goToStep(activeStep + 1)} disabled={editPending || saving || loadingPeople}>{activeStep === 1 ? "Continue to attendance" : "Review service"}</Button>
         {:else}
           <Button onclick={handleSubmit} loading={saving} disabled={quickAddSaving || loadingPeople || !attendanceDataLoaded}>{mode === "edit" ? "Save service record" : "Record service"}</Button>
         {/if}
