@@ -2,11 +2,14 @@ import type { QueryCtx, MutationCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { guestInvitationName, guestInvitationVersion } from "../../src/lib/services/expectedGuestLogic.js";
 
-export async function expectedGuestsForSunday(ctx: QueryCtx, serviceDate: string, leaderId?: Id<"people">) {
+export async function expectedGuestsForSunday(ctx: QueryCtx, serviceDate: string, leaderId: Id<"people"> | undefined, people: ReadonlyMap<Id<"people">, Doc<"people">>) {
+    // The dashboard already loaded visible people in this query. Archived
+    // guests can be outside that set, so retain the scoped read on a miss.
+    const lookup = (id: Id<"people">) => people.get(id) ?? ctx.db.get(id);
     const rows = await ctx.db.query("guest_invitations").withIndex("by_date", q => q.eq("service_date", serviceDate)).collect();
     return await Promise.all(rows.filter(row => !leaderId || row.responsible_leader_id === leaderId).map(async row => {
-        const person = row.person_id ? await ctx.db.get(row.person_id) : null;
-        const leader = row.responsible_leader_id ? await ctx.db.get(row.responsible_leader_id) : null;
+        const person = row.person_id ? await lookup(row.person_id) : null;
+        const leader = row.responsible_leader_id ? await lookup(row.responsible_leader_id) : null;
         const value = { ...row, person, person_archived: person?.member_status === "archived", leader_name: leader ? [leader.preferred_name || leader.first_name, leader.last_name].filter(Boolean).join(" ") : null };
         return { ...value, display_name: guestInvitationName(value), version: guestInvitationVersion(row) };
     }));

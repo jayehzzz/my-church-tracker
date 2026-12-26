@@ -338,7 +338,8 @@ export const addAttendee = mutationFor("meetings:addAttendee")({
     },
     handler: async (ctx, args) => {
         await setActualAttendance(ctx, args.personId, { meetingId: args.meetingId }, true);
-        return (await meetingRows(ctx, args.meetingId)).find(r => r.person_id === args.personId);
+        return (await ctx.db.query("meeting_attendance")
+            .withIndex("by_meeting_person", q => q.eq("meeting_id", args.meetingId).eq("person_id", args.personId)).first()) ?? undefined;
 
     },
 });

@@ -27,6 +27,21 @@ async function fixture() {
 }
 
 describe("expected guests without outreach", () => {
+  it("loads archived guests for owners without revealing their profiles to unassigned leaders", async () => {
+    const { t, as, create, ids, owner } = await fixture();
+    const invitation = await create({ note: "Private detail" });
+    await owner.mutation(api.expectedGuests.link, {
+      invitationId: invitation._id, expectedVersion: guestInvitationVersion(invitation),
+      personId: ids.guest, changeReason: "Identified guest",
+    });
+    await t.run(ctx => ctx.db.patch(ids.guest, { member_status: "archived" }));
+    const options = { serviceDate: "2026-10-04" };
+    const own = await as("leader").query(api.crm.getDashboard, options);
+    expect((await owner.query(api.crm.getDashboard, options)).guest_invitations).toMatchObject([{ person_archived: true, leader_name: "Leader" }]);
+    expect(own.guest_invitations).toMatchObject([{ person: null, leader_name: "Leader" }]);
+    expect(JSON.stringify(own.guest_invitations)).not.toContain("Private detail");
+    expect((await as("other").query(api.crm.getDashboard, options)).guest_invitations).toEqual([]);
+  });
   it("keeps distinct unknown friends and tentative invitations outside people, confirmations and attendance", async () => {
     const { t, create, dashboard } = await fixture();
     await create({ leaderId: undefined }); await create(); await create({ state: "tentative" });

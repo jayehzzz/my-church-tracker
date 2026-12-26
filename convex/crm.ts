@@ -562,16 +562,16 @@ export const getDashboard = queryFor("crm:getDashboard")({
         const allPeople = peopleByStatus.flat();
         const contactPeople = allPeople.filter(isEvangelismContact);
         const completedSince = `${freshSince}T00:00:00.000Z`;
-        const [allAssignments, openTasks, completedTasks, sundayCommitmentRows, upcomingCommitmentRows, attendancePlans, allVisitations, allSundayCommitments] = await Promise.all([
+        const [allAssignments, openTasks, completedTasks, upcomingCommitmentRows, attendancePlans, allVisitations, allSundayCommitments] = await Promise.all([
             ctx.db.query("follow_up_assignments").withIndex("by_status", (q) => q.eq("status", "active")).collect(),
             ctx.db.query("follow_up_tasks").withIndex("by_status_due_date", (q) => q.eq("status", "open")).collect(),
             ctx.db.query("follow_up_tasks").withIndex("by_status_completed_at", (q) => q.eq("status", "completed").gte("completed_at", completedSince)).collect(),
-            ctx.db.query("gathering_commitments").withIndex("by_gathering", (q) => q.eq("gathering_type", "sunday_service").eq("gathering_date", serviceDate)).collect(),
             ctx.db.query("gathering_commitments").withIndex("by_date", (q) => q.gte("gathering_date", todayDate).lte("gathering_date", addUtcDays(todayDate, 7))).collect(),
             ctx.db.query("attendance_plans").withIndex("by_service_date", (q) => q.eq("service_date", serviceDate)).collect(),
             ctx.db.query("visitations").withIndex("by_follow_up", (q) => q.eq("follow_up_required", true)).collect(),
             ctx.db.query("gathering_commitments").withIndex("by_gathering", (q) => q.eq("gathering_type", "sunday_service")).collect(),
         ]);
+        const sundayCommitmentRows = allSundayCommitments.filter(row => row.gathering_date === serviceDate);
         const sundayCommitments = latestSundayCommitments(sundayCommitmentRows);
         const allTasks = [...openTasks, ...completedTasks];
         const [followUpGroups, commitmentGroups] = await Promise.all([
@@ -1024,7 +1024,7 @@ export const getDashboard = queryFor("crm:getDashboard")({
             })
             .sort((a, b) => a.name.localeCompare(b.name));
 
-        const guestInvitations = await expectedGuestsForSunday(ctx, serviceDate, args.leaderId);
+        const guestInvitations = await expectedGuestsForSunday(ctx, serviceDate, args.leaderId, peopleById);
         return {
             guest_invitations: guestInvitations,
             service_date: serviceDate,
