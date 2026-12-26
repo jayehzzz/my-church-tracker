@@ -250,6 +250,41 @@ describe("meeting register edits", () => {
     await expect(owner.mutation(api.meetings.record, retry)).rejects.toThrow(/meeting changed/i);
   });
 
+  it("rejects a newly selected attendee merged away while the meeting draft was open", async () => {
+    const { as, ids } = await fixture();
+    const owner = as("owner");
+    const payload = { ...details, program_id: ids.b, attendanceData: [{ person_id: ids.leaderB }] };
+    const { _id: id } = await owner.mutation(api.meetings.record, payload);
+    const read = () => owner.query(api.meetings.getForEdit, { id });
+    const draft = await read();
+    const attendanceData = [...draft.attendanceData, { person_id: ids.regular, status: "present" }];
+    const retained = await owner.mutation(api.people.create, { first_name: "Retained", last_name: "Test", member_status: "guest" });
+    const merge = { sourceId: ids.regular, targetId: retained!._id };
+    const { sourceUpdatedAt, targetUpdatedAt } = await owner.query(api.people.getMergePreview, merge);
+    await owner.mutation(api.people.mergeReviewed, { ...merge, sourceUpdatedAt, targetUpdatedAt });
+
+    const save = { ...payload, id, expectedRegisterVersion: draft.version, attendanceData, location: "Chapel" };
+    await expect(as("b").mutation(api.meetings.record, save)).rejects.toThrow(/person not found/i);
+    await expect(owner.mutation(api.meetings.record, save)).rejects.toThrow(/merged/i);
+    await expect(owner.mutation(api.meetings.syncAttendance, {
+      meetingId: id, expectedRegisterVersion: draft.version, attendanceData, unnamedGuestsCount: 0, markComplete: true,
+    })).rejects.toThrow(/merged/i);
+    expect(await read()).toEqual(draft);
+  });
+
+  it("keeps an existing historical row for a merged profile when editing meeting details", async () => {
+    const { t, as, ids } = await fixture();
+    const owner = as("owner");
+    const payload = { ...details, program_id: ids.b, attendanceData: [{ person_id: ids.regular }] };
+    const { _id: id } = await owner.mutation(api.meetings.record, payload);
+    await t.run(ctx => ctx.db.patch(ids.regular, { member_status: "archived", merged_into_id: ids.outsider }));
+    const draft = await owner.query(api.meetings.getForEdit, { id });
+    const saved = await owner.mutation(api.meetings.record, {
+      ...payload, id, expectedRegisterVersion: draft.version, attendanceData: draft.attendanceData, location: "Chapel",
+    });
+    expect(saved).toMatchObject({ location: "Chapel", attendee_ids: [ids.regular] });
+  });
+
   it("detects equal-count swaps and flag changes without relying on a meeting timestamp", async () => {
     const { t, as, ids } = await fixture();
     const owner = as("owner");

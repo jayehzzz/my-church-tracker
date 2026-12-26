@@ -493,9 +493,13 @@ async function syncMeetingAttendance(ctx: MutationCtx, args: {
         );
 
         for (const record of dedupedAttendance) {
-            if (!await ctx.db.get(record.person_id)) throw new Error("Person not found");
+            const person = await ctx.db.get(record.person_id);
+            if (!person) throw new Error("Person not found");
             if (record.status && !["present", "absent", "excused"].includes(record.status)) throw new Error("Invalid attendance status");
             const current = existingByPerson.get(String(record.person_id));
+            if (!current && person.merged_into_id) {
+                throw new ConvexError("A selected profile was merged. Reopen the meeting and select the retained profile.");
+            }
             const isPresent = (record.status || "present") === "present";
             const attendanceValues = {
                 attended: isPresent,
