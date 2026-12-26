@@ -102,7 +102,7 @@
         totalPeople: metric('totalPeople')?.total ?? 0,
         newContacts: metric('newContacts')?.total ?? 0,
         totalAttendance: metric('attendance')?.total ?? 0,
-        prayerHours: Math.round((metric('prayerHours')?.total ?? 0) * 10) / 10,
+        prayerHours: metric('prayerHours')?.displayTotal ?? 0,
         visitsCompleted: metric('careCompleted')?.total ?? 0,
         joinedChurch: metric('joinedChurch')?.total ?? 0,
         outreachSalvationDecisions: metric('outreachDecisions')?.total ?? 0,

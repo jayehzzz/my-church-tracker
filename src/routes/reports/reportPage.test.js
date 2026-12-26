@@ -13,7 +13,7 @@ vi.mock('$lib/services/servicesService.js', () => ({ getAll: async () => ({ data
   { id: 'service', service_date: '2026-09-06', sermon_topic: 'Sunday sermon', total_attendance: 31 },
 ], error: null }) }));
 vi.mock('$lib/services/meetingsService.js', () => ({ getAll: async () => ({ data: [
-  { id: 'held', title: 'Friday prayer', meeting_date: '2026-09-04', status: 'completed', category: 'prayer', duration_minutes: 90, leaders_count: 3, display_attendance_count: 20, attendance_count: 17 },
+  { id: 'held', title: 'Friday prayer', meeting_date: '2026-09-04', status: 'completed', category: 'prayer', duration_minutes: 69, leaders_count: 3, display_attendance_count: 20, attendance_count: 17 },
   { id: 'future', title: 'Planned meeting', meeting_date: '2026-09-27', status: 'scheduled', total_attendance: 50 },
 ], error: null }) }));
 vi.mock('$lib/services/visitationsService.js', () => ({ getAll: async () => ({ data: [], error: null }) }));
@@ -67,7 +67,7 @@ it('shows only held meeting evidence when inspecting Meetings total attendance',
   expect(total).toHaveTextContent('20');
   expect(details.getByRole('button', { name: 'Inspect Avg per Meeting' })).toHaveTextContent('20');
   expect(details.getByRole('button', { name: 'Inspect Leaders Attended' })).toHaveTextContent('3');
-  expect(details.getByRole('button', { name: 'Inspect Prayer Hours' })).toHaveTextContent('1.5');
+  expect(details.getByRole('button', { name: 'Inspect Prayer Hours' })).toHaveTextContent('1.2');
   await fireEvent.click(total);
 
   const dialog = view.getByRole('dialog');
@@ -77,3 +77,19 @@ it('shows only held meeting evidence when inspecting Meetings total attendance',
   expect(dialog).not.toHaveTextContent('Sunday sermon');
   expect(dialog).not.toHaveTextContent('Planned meeting');
 }, 15000);
+
+it('rounds prayer hours the same way on the card, list and individual meeting', async () => {
+  vi.setSystemTime(new Date(2026, 8, 24));
+  const { default: Page } = await import('./+page.svelte');
+  const view = render(Page);
+  const summary = await view.findByText('Detailed report metrics and comparisons');
+  await fireEvent.click(summary);
+  const details = within(summary.closest('details'));
+  await fireEvent.click(details.getByRole('button', { name: 'Meetings' }));
+  const card = details.getByRole('button', { name: 'Inspect Prayer Hours' });
+  expect(card).toHaveTextContent('1.2');
+  await fireEvent.click(card);
+  const dialog = view.getByRole('dialog');
+  expect(dialog).toHaveTextContent('1.2 hours from 1 matching record');
+  expect(dialog).toHaveTextContent('1.2 hours (69 minutes)');
+});
