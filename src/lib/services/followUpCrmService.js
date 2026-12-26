@@ -1,10 +1,11 @@
+import { requestTimeout } from "./requestTimeout.js";
 import { sundayConfirmationRows, latestSundayCommitments, sundayResponseVersion } from "./sundayConfirmationLogic.js";
 import { extendGuestForecast, guestInvitationName, guestInvitationVersion } from "./expectedGuestLogic.js";
 import { assertDate, validatePersonInput, normalizeEmail, normalizePhone } from "../../../convex/peopleValidation.ts";
 import { canFollowUp, isOutreachTask, isDelegatedFollowUpTask } from "../../../convex/lib/contactPolicy.ts";
 import { api } from "../../../convex/_generated/api.js";
 import { browser } from "$app/environment";
-import { getConvexClient, getConvexHttpClient, isDemoMode, unavailableError } from "$lib/convex.js";
+import { getConvexClient, getConvexHttpClient as getClient, isDemoMode, unavailableError } from "$lib/convex.js";
 import {
   mockEvangelismContacts,
   mockMeetings,
@@ -28,18 +29,7 @@ const STORAGE_KEY = "church-tracker-follow-up-crm-v1";
 const STORAGE_VERSION = 1;
 const QUARTERLY_ACTIVE_LIMIT_PER_LEADER = 10;
 
-function getClient() {
-  return getConvexHttpClient();
-}
-
-function withTimeout(promise, timeoutMs = 5000) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) =>
-      setTimeout(() => reject(new Error("CRM request timed out")), timeoutMs),
-    ),
-  ]);
-}
+const withTimeout = requestTimeout(5000, () => new Error("CRM request timed out"));
 
 function dateOnly(value = new Date()) {
   if (typeof value === "string") return value.slice(0, 10);

@@ -1,6 +1,7 @@
+import { requestTimeout } from "./requestTimeout.js";
 import { api } from "../../../convex/_generated/api.js";
 import { mockPeople } from "$lib/data/mockData.js";
-import { getConvexHttpClient, isDemoMode, unavailableError } from "$lib/convex.js";
+import { getConvexHttpClient as getClient, isDemoMode, unavailableError } from "$lib/convex.js";
 
 const mockLeaders = mockPeople.filter((person) => person.member_status === "leader");
 const mockMembers = mockPeople.filter(
@@ -83,24 +84,13 @@ export const mockMeetingPrograms = [
   },
 ];
 
-function getClient() {
-  return getConvexHttpClient();
-}
-
 const unavailable = () => ({ data: null, error: unavailableError() });
 
 function isConvexId(id) {
   return Boolean(id && !String(id).startsWith("mp-") && String(id).length >= 15);
 }
 
-function withTimeout(promise, timeoutMs = 4000) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) =>
-      setTimeout(() => reject(new Error("Convex request timed out")), timeoutMs),
-    ),
-  ]);
-}
+const withTimeout = requestTimeout(4000);
 
 function mapDoc(doc) {
   return doc ? { ...doc, id: doc._id || doc.id } : null;

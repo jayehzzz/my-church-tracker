@@ -14,6 +14,31 @@ beforeAll(async () => {
 afterAll(() => vi.unstubAllEnvs());
 
 describe("follow-up CRM service", () => {
+  it("shows ten active quarterly tasks and one waiting for eleven eligible contacts", async () => {
+    const key = "church-tracker-follow-up-crm-v1";
+    const storage = new Map();
+    vi.stubGlobal("localStorage", { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) });
+    const leader = { _id: "quarterly-leader", first_name: "Test", member_status: "leader" };
+    const contacts = Array.from({ length: 11 }, (_, i) => ({
+      _id: `quarterly-contact-${i}`, first_name: `Contact ${i}`, response: "responsive", contact_date: "2020-01-01",
+    }));
+    const assignments = contacts.map(({ _id }) => ({
+      person_id: _id, assigned_leader_id: leader._id, status: "active", assigned_at: "2020-01-01",
+    }));
+    try {
+      localStorage.setItem(key, JSON.stringify({ version: 1, contacts, assignments, people: [leader] }));
+      for (let load = 0; load < 2; load++) {
+        const { data, error } = await getDashboard({ leaderId: leader._id });
+        expect(error).toBeNull();
+        const tasks = data.tasks.filter(task => task.automation_key === "quarterly_reengagement");
+        expect(tasks).toHaveLength(10);
+        expect(new Set(tasks.map(task => task.person_id)).size).toBe(10);
+        expect(data.quarterly_backlog_count).toBe(1);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('uses explicit first-timer attendance for demo people, rather than treating every attendee as a first timer', async () => {
     const { getJourneyOverview } = await import('./followUpCrmService.js');
     const { mockPeople, mockServices, mockAttendance } = await import('$lib/data/mockData.js');
