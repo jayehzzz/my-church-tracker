@@ -1,6 +1,6 @@
 import { internalMutation } from "./_generated/server";
 import { requireMaintenance } from "./lib/maintenance";
-import { authenticatedUser, queryFor, mutationFor } from "./lib/security";
+import { authenticatedUser, isAdmin, queryFor, mutationFor } from "./lib/security";
 import { actualDate, count, date, present, deleteGathering, meetingRows, reconcilePeople, reconcileMeetingCounts, setActualAttendance } from "./lib/attendanceWorkflow";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 
@@ -216,9 +216,22 @@ async function editSnapshot(ctx: QueryCtx, id: Id<"meetings">) {
     const meeting = await ctx.db.get(id);
     if (!meeting) throw new ConvexError("Meeting unavailable. Close and reopen the meeting list.");
     const register = await readRegister(ctx, meeting);
-    // Swapping an attendee or correcting an absence can leave both the count
-    // and the meeting timestamp unchanged. Never fingerprint hidden notes.
-    const confidential = authenticatedUser(ctx).can_view_confidential;
+    const user = authenticatedUser(ctx);
+    const confidential = user.can_view_confidential;
+    // A deleted profile changes what can safely be saved, even when the
+    // attendance rows themselves haven't changed. Only admins see all people.
+    const ids = new Set([...register.regularIds, ...register.existing.map(row => row.person_id)]);
+    const missing = new Set<Id<"people">>();
+    const people = await Promise.all([...ids].map(async personId => {
+        const person = await ctx.db.get(personId);
+        if (!person) {
+            if (!isAdmin(user)) throw new ConvexError("This register needs an administrator to review a missing person.");
+            missing.add(personId);
+            return null;
+        }
+        return { id: person._id, first_name: person.first_name, last_name: person.last_name, member_status: person.member_status };
+    }));
+    // Preserve existing versions for intact registers. Never fingerprint hidden notes.
     const contents = JSON.stringify([
         id, meeting.program_id, meeting.title, meeting.meeting_type, meeting.meeting_date,
         meeting.start_time, meeting.end_time, meeting.duration_minutes, meeting.format,
@@ -226,6 +239,7 @@ async function editSnapshot(ctx: QueryCtx, id: Id<"meetings">) {
         meeting.unnamed_guests_count, meeting.leaders_count, meeting.leader_id,
         meeting.attendance_completed_at, meeting.updated_at, confidential ? meeting.notes : null,
         [...register.regularIds].sort(),
+        ...[...missing].sort(),
         register.existing.map(row => JSON.stringify([
             row._id, row.person_id, row.status, row.attended, row.expected_regular,
             row.first_timer, row.first_program_attendance, row.arrived_late, row.left_early,
@@ -234,37 +248,39 @@ async function editSnapshot(ctx: QueryCtx, id: Id<"meetings">) {
     ]);
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(contents));
     const version = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-    return { meeting, register, version };
+    return { meeting, register, version, people: people.filter(person => person !== null), missing };
 }
 
 export const getForEdit = queryFor("meetings:getForEdit")({
     args: { id: v.id("meetings") },
     handler: async (ctx, { id }) => {
-        const { meeting, register, version } = await editSnapshot(ctx, id);
-        const attendanceData = register.existing.map(row => ({
+        const { meeting, register, version, people, missing } = await editSnapshot(ctx, id);
+        const attendanceData = register.existing.filter(row => !missing.has(row.person_id)).map(row => ({
             person_id: row.person_id,
             status: present(row) ? "present" : row.status === "excused" ? "excused" : "absent",
             first_timer: Boolean(row.first_timer),
         }));
-        const expectedIds = [...register.regularIds];
-        // New arrivals may not be in the page's earlier directory read.
-        const ids = new Set([...expectedIds, ...attendanceData.map(row => row.person_id)]);
-        const people = await Promise.all([...ids].map(async personId => {
-            const person = await ctx.db.get(personId);
-            if (!person) throw new ConvexError("This register needs an administrator to review a missing person.");
-            return { id: person._id, first_name: person.first_name, last_name: person.last_name, member_status: person.member_status };
-        }));
-        return { meeting, attendanceData, expectedIds, people, version };
+        const expectedIds = [...register.regularIds].filter(personId => !missing.has(personId));
+        const missingProfiles = missing.size ? {
+            count: missing.size,
+            present: register.existing.filter(row => missing.has(row.person_id) && present(row)).length,
+        } : undefined;
+        return { meeting, attendanceData, expectedIds, people, version, missingProfiles };
     },
 });
 
-async function checkedRegister(ctx: MutationCtx, id: Id<"meetings">, expected?: string) {
+async function checkedRegister(ctx: MutationCtx, id: Id<"meetings">, expected?: string, removeMissingProfiles = false) {
     // Older open tabs should get a useful error, never an unguarded overwrite.
     if (!expected) throw new ConvexError("Reload the page and reopen this meeting before saving attendance.");
     const snapshot = await editSnapshot(ctx, id);
     if (expected !== snapshot.version) {
         throw new ConvexError("This meeting changed. Cancel and reopen it to review the latest register before saving.");
     }
+    if (snapshot.missing.size && !removeMissingProfiles) {
+        throw new ConvexError("Review and confirm the missing profiles in the meeting editor before saving.");
+    }
+    // Do not recreate missing regulars as absences or change the programme roster.
+    for (const personId of snapshot.missing) snapshot.register.regularIds.delete(personId);
     return snapshot;
 }
 
@@ -634,6 +650,7 @@ export const record = mutationFor("meetings:record")({
     args: {
         id: v.optional(v.id("meetings")),
         expectedRegisterVersion: v.optional(v.string()),
+        removeMissingProfiles: v.optional(v.boolean()),
         request_id: v.optional(v.string()),
         attendanceData: v.array(v.object({ person_id: v.id("people"), status: v.optional(v.string()), first_timer: v.optional(v.boolean()) })),
         markComplete: v.boolean(),
@@ -655,9 +672,9 @@ export const record = mutationFor("meetings:record")({
         notes: v.optional(v.string()),
     },
     handler: async (ctx, args) => {
-        const { id, request_id, expectedRegisterVersion, attendanceData, markComplete, attendance_count, ...data } = args;
+        const { id, request_id, expectedRegisterVersion, removeMissingProfiles, attendanceData, markComplete, attendance_count, ...data } = args;
         if (!id && expectedRegisterVersion !== undefined) throw new ConvexError("Reopen the meeting before saving attendance.");
-        const snapshot = id ? await checkedRegister(ctx, id, expectedRegisterVersion) : null;
+        const snapshot = id ? await checkedRegister(ctx, id, expectedRegisterVersion, removeMissingProfiles) : null;
         date(data.meeting_date);
         count(data.unnamed_guests_count, "Unnamed guests");
         if (data.program_id) {

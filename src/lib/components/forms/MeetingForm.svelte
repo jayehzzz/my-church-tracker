@@ -59,11 +59,15 @@
   let requestId = $state(crypto.randomUUID());
   const editingId = $derived(meeting?.id || meeting?._id);
   let editVersion = $state(null);
+  let readOnly = $state(false);
+  let missingProfiles = $state(null);
+  let removeMissingProfiles = $state(false);
   let editLoadError = $state("");
   let registerPeople = $state([]);
   let loadRequest = 0;
   let saveAlert = $state();
-  const editPending = $derived(Boolean(meeting && !editVersion));
+  const editPending = $derived(Boolean(meeting && !editVersion && !readOnly));
+  const saveBlocked = $derived(editPending || readOnly || quickAddSaving || Boolean(missingProfiles && !removeMissingProfiles));
   let errors = $state({});
   let showQuickAdd = $state(false);
   let quickAddData = $state({ first_name: "", last_name: "", phone: "" });
@@ -134,6 +138,7 @@
     loadRequest++;
     requestId = crypto.randomUUID();
     editVersion = null;
+    readOnly = false;
     editLoadError = "";
     errors = {};
     if (meeting) void loadEdit(editingId);
@@ -163,6 +168,9 @@
       notes: saved?.notes || "",
     };
     registerPeople = snapshot?.people ?? [];
+    readOnly = snapshot?.readOnly === true;
+    missingProfiles = snapshot?.missingProfiles ?? null;
+    removeMissingProfiles = false;
     expectedIds = new Set(snapshot?.expectedIds ?? program?.member_ids ?? []);
     selectedPersonIds = new Set(rows.filter(row => row.status === "present").map(row => row.person_id));
     excusedIds = new Set(rows.filter(row => row.status === "excused").map(row => row.person_id));
@@ -192,7 +200,7 @@
 
   function completeRegister(data, id) {
     if (!id || data?.meeting?._id !== id || !data.meeting.meeting_date || !data.meeting.meeting_type ||
-      typeof data.version !== "string" || !data.version.trim() ||
+      (data.readOnly !== true && (typeof data.version !== "string" || !data.version.trim())) ||
       !Array.isArray(data.attendanceData) || !Array.isArray(data.expectedIds) || !Array.isArray(data.people)) return false;
     const ids = new Set(data.people.map(person => person?.id).filter(Boolean));
     return ids.size === data.people.length && data.expectedIds.every(personId => ids.has(personId)) &&
@@ -388,7 +396,7 @@
   }
 
   async function handleSubmit() {
-    if (saving || quickAddSaving || editPending) return;
+    if (saving || saveBlocked) return;
     if (!validate()) {
       activeTab = "details";
       return;
@@ -436,6 +444,7 @@
       const result = await meetingsService.record({
         ...payload, request_id: requestId,
         ...(meeting ? { id: editingId, expectedRegisterVersion: editVersion } : {}),
+        ...(removeMissingProfiles ? { removeMissingProfiles: true } : {}),
         attendanceData, markComplete,
       });
       if (result.error) throw result.error;
@@ -477,6 +486,17 @@
         <p role="status" class="p-4 text-sm text-muted-foreground">Loading meeting and attendance…</p>
       {/if}
     {:else}
+    {#if readOnly}
+      <p role="status">Demo meetings are read-only. You can inspect the details and attendance.</p>
+    {:else if missingProfiles}
+      <div class="space-y-2 rounded-lg border border-warning/40 p-3 text-sm">
+        <p>{missingProfiles.count} missing {missingProfiles.count === 1 ? "profile" : "profiles"}, {missingProfiles.present} marked present. The totals below exclude these entries. Select any replacement attendees before saving.</p>
+        <label class="flex items-start gap-2">
+          <input type="checkbox" bind:checked={removeMissingProfiles} />
+          Remove the missing entries from this meeting only when I save. Keep the programme roster unchanged.
+        </label>
+      </div>
+    {/if}
     {#if errors.submit}
       <div role="alert" tabindex="-1" bind:this={saveAlert} class="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
         {errors.submit}
@@ -659,6 +679,7 @@
             type="button"
             class="rounded-lg bg-secondary px-3 py-1.5 font-medium text-foreground hover:bg-secondary/80"
             onclick={() => (showQuickAdd = !showQuickAdd)}
+            disabled={readOnly}
           >
             + Add a new attendee
           </button>
@@ -778,7 +799,7 @@
     {/if}
     <div class="flex justify-end gap-3 border-t border-border pt-4">
       <Button variant="secondary" onclick={handleCancel} disabled={saving || quickAddSaving}>Cancel</Button>
-      <Button type="submit" loading={saving} disabled={editPending || quickAddSaving}>
+      <Button type="submit" loading={saving} disabled={saveBlocked}>
         {markComplete ? "Save attendance" : "Save for later"}
       </Button>
     </div>

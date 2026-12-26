@@ -15,7 +15,7 @@ async function fixture() {
     const leaderB = await person("Leader B", "leader");
     const regular = await person("Regular");
     const outsider = await person("Outsider");
-    for (const [name, role, personId] of [["owner", "owner", owner], ["a", "leader", leaderA], ["b", "leader", leaderB]] as const) {
+    for (const [name, role, personId] of [["owner", "owner", owner], ["admin", "admin", outsider], ["a", "leader", leaderA], ["b", "leader", leaderB]] as const) {
       await ctx.db.insert("crm_users", { external_auth_id: `https://identity.example/|${name}`, role, person_id: personId, can_view_confidential: role === "owner", status: "active", created_at: now, updated_at: now });
     }
     const program = (code: string) => ctx.db.insert("meeting_programs", { code, name: code, meeting_type: "bacenta", category: "bacenta", default_format: "in_person", active: true, created_at: now, updated_at: now });
@@ -124,6 +124,35 @@ it("keeps a leader's own profile read-only even when listed on the roster", asyn
 
 describe("meeting register edits", () => {
   const details = { meeting_date: "2026-09-24", meeting_type: "bacenta", markComplete: true };
+
+  it.each([true, false])("lets admins review missing profiles without silently dropping them (completed %s)", async completed => {
+    const { t, as, ids } = await fixture();
+    const editor = as(completed ? "admin" : "owner");
+    const payload = { ...details, program_id: ids.a, attendanceData: [{ person_id: ids.leaderA }] };
+    const { _id: id } = await editor.mutation(api.meetings.record, {
+      ...payload, markComplete: completed,
+      attendanceData: completed ? [...payload.attendanceData, { person_id: ids.regular }] : payload.attendanceData,
+    });
+    const read = () => editor.query(api.meetings.getForEdit, { id });
+    const old = await read();
+    await t.run(ctx => ctx.db.delete(ids.regular));
+    await expect(as("a").query(api.meetings.getForEdit, { id })).rejects.toThrow(/administrator/);
+    const draft = await read();
+    expect(draft.missingProfiles).toEqual({ count: 1, present: completed ? 1 : 0 });
+    expect(draft.people.map(p => p.id)).toEqual([ids.leaderA]);
+    const save = { ...payload, id, expectedRegisterVersion: draft.version };
+    await expect(editor.mutation(api.meetings.record, { ...save, expectedRegisterVersion: old.version })).rejects.toThrow(/changed/);
+    await expect(editor.mutation(api.meetings.record, save)).rejects.toThrow(/confirm/i);
+    await expect(editor.mutation(api.meetings.syncAttendance, {
+      meetingId: id, expectedRegisterVersion: draft.version, attendanceData: [], unnamedGuestsCount: 0, markComplete: true,
+    })).rejects.toThrow(/confirm/i);
+    await expect(as("a").mutation(api.meetings.record, { ...save, removeMissingProfiles: true })).rejects.toThrow(/administrator/);
+    expect(await read()).toEqual(draft);
+    await editor.mutation(api.meetings.record, { ...save, removeMissingProfiles: true });
+    expect((await read()).attendanceData).toEqual([{ person_id: ids.leaderA, status: "present", first_timer: false }]);
+    expect((await read()).missingProfiles).toBeUndefined();
+    expect(await t.run(ctx => ctx.db.query("meeting_program_members").collect())).toHaveLength(1);
+  });
 
   it("prevents an old register from erasing a later check-in or its visit evidence", async () => {
     const { t, as, ids } = await fixture();

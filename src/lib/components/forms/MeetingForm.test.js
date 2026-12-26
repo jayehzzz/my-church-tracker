@@ -77,6 +77,22 @@ describe("editing a dated meeting", () => {
   const open = () => render(MeetingForm, { isOpen: true, meeting, people: [] });
   const save = view => view.getByRole("button", { name: "Save attendance" });
 
+  it("requires explicit review before removing missing profiles from this meeting", async () => {
+    meetings.getForEdit.mockResolvedValue({ data: { ...snapshot(), missingProfiles: { count: 2, present: 1 } } });
+    meetings.record.mockResolvedValue({ data: {} });
+    const view = open();
+    const confirm = await view.findByRole("checkbox", { name: /remove.*this meeting/i });
+    expect(view.getByText(/2 missing profiles.*1 marked present/i)).toBeVisible();
+    expect(save(view)).toBeDisabled();
+    await fireEvent.submit(confirm.closest("form"));
+    expect(meetings.record).not.toHaveBeenCalled();
+    await fireEvent.click(confirm);
+    await fireEvent.click(save(view));
+    expect(meetings.record).toHaveBeenCalledWith(expect.objectContaining({
+      expectedRegisterVersion: "version-a", removeMissingProfiles: true,
+    }));
+  });
+
   it("opens from one current snapshot, keeps the draft on conflict and never silently rebases it", async () => {
     meetings.getForEdit.mockResolvedValue({ data: snapshot() });
     meetings.record.mockResolvedValue({ error: { data: "This meeting changed. Cancel and reopen it." } });
