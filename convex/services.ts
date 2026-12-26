@@ -131,10 +131,10 @@ export const update = mutationFor("services:update")({
             validateServiceDate(updates.service_date ?? existing.service_date, updates.service_type ?? existing.service_type);
             if (updates.total_attendance ?? existing.total_attendance) actualDate(updates.service_date ?? existing.service_date);
         }
-        await prepareServiceCounts(ctx, id);
+        const register = await prepareServiceCounts(ctx, id);
         await ctx.db.patch(id, { ...updates, updated_at: new Date().toISOString() });
-        const rows = (await serviceRows(ctx, id)).map(({person_id, first_timer, gave_tithe, made_salvation_decision}) => ({person_id, first_timer, gave_tithe, made_salvation_decision}));
-        await syncServiceAttendance(ctx, id, rows, updates);
+        const rows = register.map(({person_id, first_timer, gave_tithe, made_salvation_decision}) => ({person_id, first_timer, gave_tithe, made_salvation_decision}));
+        await syncServiceAttendance(ctx, id, rows, updates, register);
         return await ctx.db.get(id);
 
     },
@@ -176,8 +176,8 @@ export const record = mutationFor("services:record")({
             if (previous) return await enrichService(ctx, previous, await serviceRows(ctx, previous._id));
         }
         let serviceId = id;
+        const register = serviceId ? await prepareServiceCounts(ctx, serviceId) : undefined;
         if (serviceId) {
-            await prepareServiceCounts(ctx, serviceId);
             await ctx.db.patch(serviceId, { ...serviceData, updated_at: new Date().toISOString() });
         } else serviceId = await ctx.db.insert("services", { ...serviceData, created_at: new Date().toISOString() });
 
@@ -199,11 +199,20 @@ export const record = mutationFor("services:record")({
             }
             await ctx.db.patch(photoId, { service_id: serviceId });
         }
-        await syncServiceAttendance(ctx, serviceId, attendanceData.map(({ explicit_first_visit, ...row }) => row), serviceData);
-        for (const row of attendanceData) {
-            if (row.explicit_first_visit) await confirmExplicitFirstVisit(ctx, row.person_id, serviceId);
+        await syncServiceAttendance(ctx, serviceId, attendanceData.map(({ explicit_first_visit, ...row }) => row), serviceData, register);
+        // Confirmations only write evidence. Validate against the same final
+        // register we return, after all attendance corrections have run.
+        const attendance = await serviceRows(ctx, serviceId);
+        if (attendanceData.some(row => row.explicit_first_visit)) {
+            const byPerson = new Map(attendance.map(row => [row.person_id, row]));
+            for (const row of attendanceData) {
+                if (!row.explicit_first_visit) continue;
+                const recorded = byPerson.get(row.person_id);
+                if (!recorded) throw new Error("Record this person's attendance before confirming a first visit");
+                await confirmExplicitFirstVisit(ctx, recorded);
+            }
         }
-        return await enrichService(ctx, await ctx.db.get(serviceId), await serviceRows(ctx, serviceId));
+        return await enrichService(ctx, await ctx.db.get(serviceId), attendance);
 
     },
 });

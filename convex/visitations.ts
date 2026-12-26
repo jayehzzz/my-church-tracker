@@ -2,7 +2,7 @@ import { reconcileCare, deleteCare } from "./lib/careWorkflow";
 import { requireFollowUpAllowed } from "./lib/contactPolicy";
 import { queryFor, mutationFor } from "./lib/security";
 
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 
 const visitationStatus = v.union(
     v.literal("completed"),
@@ -88,6 +88,7 @@ export const getById = queryFor("visitations:getById")({
 export const create = mutationFor("visitations:create")({
     args: {
         request_id: v.optional(v.string()),
+        retry: v.optional(v.object({ notes: v.string() })),
         person_id: v.optional(v.id("people")),
         person_visited_name: v.optional(v.string()),
         visited_by_name: v.optional(v.string()),
@@ -103,12 +104,30 @@ export const create = mutationFor("visitations:create")({
         notes: v.optional(v.string()),
     },
     handler: async (ctx, args) => {
+        const conflict = () => new ConvexError("This visit differs from the draft. Check care history before saving again.");
+        if (args.retry && !args.request_id) throw conflict();
         if (args.request_id) {
             const previous = await ctx.db.query("visitations").filter(q => q.eq(q.field("request_id"), args.request_id)).first();
-            if (previous) return previous;
+            if (previous) {
+                // Ordinary duplicate deliveries must never undo a later correction.
+                if (!args.retry) return previous;
+                if (previous.person_id !== args.person_id || previous.visited_by_id !== args.visited_by_id ||
+                    previous.source_task_id !== args.source_task_id || previous.visit_date !== args.visit_date ||
+                    previous.interaction_type !== (args.interaction_type ?? "home_visit") ||
+                    previous.purpose !== (args.purpose ?? "general_care") || previous.outcome !== args.outcome ||
+                    previous.follow_up_required !== args.follow_up_required || previous.follow_up_date !== args.follow_up_date) {
+                    throw conflict();
+                }
+                if ((previous.notes ?? "") === (args.notes ?? "")) return previous;
+                if (previous.updated_at || (previous.notes ?? "") !== args.retry.notes) throw conflict();
+                await ctx.db.patch(previous._id, { notes: args.notes, updated_at: new Date().toISOString() });
+                await reconcileCare(ctx, previous._id, previous);
+                return await ctx.db.get(previous._id);
+            }
         }
         if (args.source_task_id) {
             const previous = await ctx.db.query("visitations").withIndex("by_source_task", q => q.eq("source_task_id", args.source_task_id)).first();
+            if (previous && args.retry) throw conflict();
             if (previous) return previous;
         }
         const now = new Date().toISOString();

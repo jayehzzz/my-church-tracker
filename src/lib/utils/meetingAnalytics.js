@@ -231,13 +231,15 @@ export function buildMeetingAnalytics(meetings, programs = [], now = new Date())
     0,
   );
 
-  const firstTimerIds = unique(
-    sorted.flatMap((meeting) =>
-      attendanceRecords(meeting)
-        .filter((record) => record.first_timer)
-        .map(recordPersonId),
-    ),
-  );
+  const firstDates = new Map();
+  for (const meeting of sorted) {
+    for (const record of attendanceRecords(meeting)) {
+      if (!record.first_timer) continue;
+      const id = recordPersonId(record);
+      if (id && !firstDates.has(id)) firstDates.set(id, meeting.meeting_date);
+    }
+  }
+  const firstTimerIds = [...firstDates.keys()];
   const programmeFirstIds = unique(
     sorted.flatMap((meeting) =>
       attendanceRecords(meeting)
@@ -258,18 +260,6 @@ export function buildMeetingAnalytics(meetings, programs = [], now = new Date())
         .map(recordPersonId),
     ),
   );
-  const returnedFirstTimerIds = firstTimerIds.filter((personId) => {
-    const firstDate = sorted.find((meeting) =>
-      attendanceRecords(meeting).some(
-        (record) => recordPersonId(record) === personId && record.first_timer,
-      ),
-    )?.meeting_date;
-    return sorted.some(
-      (meeting) =>
-        meeting.meeting_date > firstDate && attendeeIds(meeting).includes(personId),
-    );
-  });
-
   const trendData = sorted.map((meeting) => ({
     id: idOf(meeting),
     date: meeting.meeting_date,
@@ -281,6 +271,17 @@ export function buildMeetingAnalytics(meetings, programs = [], now = new Date())
     topic: meetingName(meeting),
     personIds: attendeeIds(meeting),
   }));
+
+  // Only attendance on a later date counts, even with multiple meetings per day.
+  const returnedFirstTimerIds = new Set();
+  if (firstDates.size) {
+    for (const { date, personIds } of trendData) {
+      for (const id of personIds) {
+        const first = firstDates.get(id);
+        if (first !== undefined && date > first) returnedFirstTimerIds.add(id);
+      }
+    }
+  }
 
   const grouped = new Map();
   sorted.forEach((meeting) => {
@@ -360,7 +361,7 @@ export function buildMeetingAnalytics(meetings, programs = [], now = new Date())
       ).length,
       firstTimers: firstTimerIds.length,
       returnRate: firstTimerIds.length
-        ? Math.round((returnedFirstTimerIds.length / firstTimerIds.length) * 100)
+        ? Math.round((returnedFirstTimerIds.size / firstTimerIds.length) * 100)
         : 0,
     },
     trendData,

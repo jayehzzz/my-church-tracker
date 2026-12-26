@@ -32,7 +32,7 @@ export function matchesGatheringType(g: any, service: boolean, type: string): bo
         && new Date(`${g.service_date}T12:00:00Z`).getUTCDay() === 0);
 }
 export async function candidates(ctx: Ctx, type: string, day: string) {
-    const services = await ctx.db.query("services").withIndex("by_service_date", q => q.eq("service_date", day)).collect();
+    const services = type === "bacenta" ? [] : await ctx.db.query("services").withIndex("by_service_date", q => q.eq("service_date", day)).collect();
     const meetings = await ctx.db.query("meetings").withIndex("by_meeting_date", q => q.eq("meeting_date", day)).collect();
     return [
         ...services.filter(g => matchesGatheringType(g, true, type)).map(g => ({ serviceId: g._id, date: g.service_date, label: `${g.service_type.replaceAll("_", " ")} · ${g.service_time || "time not set"} · ${g.location || "location not set"}` })),
@@ -75,10 +75,12 @@ const countPairs = [
 export async function prepareServiceCounts(ctx: MutationCtx, id: Id<"services">) {
     const service = await ctx.db.get(id);
     if (!service) throw new Error("Service not found");
-    const named = await namedCounts(ctx, await serviceRows(ctx, id));
+    const rows = await serviceRows(ctx, id);
+    const named = await namedCounts(ctx, rows);
     const patch: Record<string, number> = {};
     for (const [total, unnamed] of countPairs) if (service[unnamed] === undefined) patch[unnamed] = Math.max(0, count(service[total], total) - named[total]);
     await ctx.db.patch(id, patch);
+    return rows;
 }
 export async function reconcileServiceCounts(ctx: MutationCtx, id: Id<"services">, explicit?: Partial<Doc<"services">>) {
     const service = await ctx.db.get(id);
@@ -110,6 +112,9 @@ export async function reconcileMeetingCounts(ctx: MutationCtx, id: Id<"meetings"
     await ctx.db.patch(id, { attendance_count: rows.length + count(meeting.unnamed_guests_count, "Unnamed guests"), leaders_count: rows.filter(r => links.some(l => l.person_id === r.person_id)).length, updated_at: now() });
 }
 export async function personGatherings(ctx: Ctx, personId: Id<"people">) {
+    return (await attendanceHistory(ctx, personId)).events;
+}
+async function attendanceHistory(ctx: Ctx, personId: Id<"people">) {
     const a = await ctx.db.query("attendance").withIndex("by_person", q => q.eq("person_id", personId)).collect();
     const m = await ctx.db.query("meeting_attendance").withIndex("by_person", q => q.eq("person_id", personId)).collect();
     const result: Array<{serviceId?: Id<"services">; meetingId?: Id<"meetings">; date: string; type: string; sunday: boolean; entry: string}> = [];
@@ -117,42 +122,64 @@ export async function personGatherings(ctx: Ctx, personId: Id<"people">) {
         const g = await ctx.db.get(r.service_id);
         if (g) result.push({ serviceId: g._id, date: g.service_date, type: gatheringType(g, true), sunday: matchesGatheringType(g, true, "sunday_service"), entry: "sunday_service" });
     }
+    const meetings = new Map<Id<"meetings">, Doc<"meetings"> | null>();
     for (const r of m.filter(present)) {
-        const g = await ctx.db.get(r.meeting_id);
+        if (!meetings.has(r.meeting_id)) meetings.set(r.meeting_id, await ctx.db.get(r.meeting_id));
+        const g = meetings.get(r.meeting_id);
         if (g && g.status !== "cancelled") result.push({ meetingId: g._id, date: g.meeting_date, type: gatheringType(g, false), sunday: false, entry: g.meeting_type === "bacenta" ? "bacenta_meeting" : "other" });
     }
-    return result.sort((a, b) => a.date.localeCompare(b.date));
+    const events = result.sort((a, b) => a.date.localeCompare(b.date));
+    return { events, serviceAttendance: a, meetingAttendance: m, meetings };
 }
 // Rebuild derived values instead of incrementing counters on retries/corrections.
 export async function reconcilePerson(ctx: MutationCtx, personId: Id<"people">) {
     const person = await ctx.db.get(personId);
     if (!person) return;
-    const events = await personGatherings(ctx, personId);
+    const { events, serviceAttendance, meetingAttendance, meetings } = await attendanceHistory(ctx, personId);
     if (managesAttendance(ctx)) await reconcileGuestInvitations(ctx, personId, events);
-    const commitments = (await ctx.db.query("gathering_commitments").withIndex("by_person", q => q.eq("person_id", personId)).collect()).filter(c => !c.entered_in_error);
-    const interactions = (await ctx.db.query("follow_ups").withIndex("by_contact", q => q.eq("contact_id", personId)).collect()).filter(f => !f.entered_in_error);
+    const loadCommitments = async () => (await ctx.db.query("gathering_commitments").withIndex("by_person", q => q.eq("person_id", personId)).collect()).filter(c => !c.entered_in_error);
+    const loadInteractions = async () => (await ctx.db.query("follow_ups").withIndex("by_contact", q => q.eq("contact_id", personId)).collect()).filter(f => !f.entered_in_error);
+    const commitments = await loadCommitments();
+    const interactions = await loadInteractions();
+    let commitmentsChanged = false;
+    let interactionsChanged = false;
+    // Gathering dates and types are fixed throughout this reconciliation.
+    const uniqueGatherings = new Map<string, boolean>();
+    async function unambiguous(type: string, day: string) {
+        const key = `${type}:${day}`;
+        if (!uniqueGatherings.has(key)) uniqueGatherings.set(key, (await candidates(ctx, type, day)).length === 1);
+        return uniqueGatherings.get(key)!;
+    }
     for (const c of commitments) {
         let event = c.service_id || c.meeting_id ? events.find(e => c.service_id ? e.serviceId === c.service_id : e.meetingId === c.meeting_id) : undefined;
         if (!c.service_id && !c.meeting_id && c.resolution !== "cancelled") {
-            const choices = await candidates(ctx, c.gathering_type, c.gathering_date);
-            if (choices.length === 1) event = events.find(e => e.date === c.gathering_date && (e.type === c.gathering_type || (c.gathering_type === "sunday_service" && e.sunday)));
+            const match = events.find(e => e.date === c.gathering_date && (e.type === c.gathering_type || (c.gathering_type === "sunday_service" && e.sunday)));
+            if (match && await unambiguous(c.gathering_type, c.gathering_date)) event = match;
         }
         if (event && (event.type === c.gathering_type || (c.gathering_type === "sunday_service" && event.sunday))) {
             if (event.date !== c.gathering_date && commitments.some(other => other._id !== c._id && other.gathering_type === c.gathering_type && other.gathering_date === event.date)) throw new Error("The corrected date conflicts with another commitment for this person. Resolve the conflicting commitment first.");
             for (const f of interactions.filter(f => f.commitment_id === c._id || (!f.commitment_id && f.promised_date === c.gathering_date && (f.gathering_type ?? "sunday_service") === c.gathering_type))) {
+                interactionsChanged = true;
                 await ctx.db.patch(f._id, { commitment_id: c._id, gathering_date: event.date, ...(f.promised_date ? { promised_date: event.date } : {}) });
             }
+            commitmentsChanged = true;
             await ctx.db.patch(c._id, { service_id: event.serviceId, meeting_id: event.meetingId, gathering_date: event.date, resolution: "attended", attendance_previous_status: c.attendance_previous_status ?? (c.resolution === "attended" ? "pending" : c.resolution), resolved_at: c.resolved_at ?? now(), updated_at: now() });
         } else if (c.service_id || c.meeting_id) {
+            commitmentsChanged = true;
             await ctx.db.patch(c._id, { service_id: undefined, meeting_id: undefined, resolution: (c.attendance_previous_status ?? "pending") as "pending" | "no_show" | "cancelled", attendance_previous_status: undefined, resolved_at: undefined, updated_at: now() });
         }
     }
-    const plans = await ctx.db.query("attendance_plans").collect();
-    for (const p of plans.filter(p => p.person_id === personId)) {
+    const personPlans = () => ctx.db.query("attendance_plans")
+        .withIndex("by_person_date", q => q.eq("person_id", personId)).collect();
+    // The date index groups by day. Keep the original creation order for corrections.
+    const plans = (await personPlans()).sort((a, b) => a._creationTime - b._creationTime);
+    let planDatesChanged = false;
+    for (const p of plans) {
         let event = p.service_id ? events.find(e => e.serviceId === p.service_id && e.sunday) : undefined;
         if (!event) event = events.find(e => e.date === p.service_date && e.sunday);
         if (event && event.date !== p.service_date) {
-            const destination = plans.filter(other => other._id !== p._id && other.person_id === personId && other.service_date === event.date);
+            planDatesChanged = true;
+            const destination = plans.filter(other => other._id !== p._id && other.service_date === event.date);
             if (destination.length) {
                 // A derived plan is a mirror of actual attendance, not a second
                 // intention. Keep the existing Sunday intention and its notes,
@@ -165,24 +192,31 @@ export async function reconcilePerson(ctx: MutationCtx, personId: Id<"people">) 
             }
         }
         if (event) await ctx.db.patch(p._id, { service_id: event.serviceId, service_date: event.date, status: "attended", attendance_previous_status: p.attendance_previous_status ?? (p.status === "attended" ? "expected" : p.status), updated_at: now() });
-        else if (p.service_id && p.generated_from_attendance) await ctx.db.delete(p._id);
-        else if (p.service_id) await ctx.db.patch(p._id, { service_id: undefined, status: (p.attendance_previous_status ?? "expected") as "expected" | "away" | "confirmed" | "absent", attendance_previous_status: undefined, updated_at: now() });
+        else if (p.service_id && p.generated_from_attendance) {
+            planDatesChanged = true;
+            await ctx.db.delete(p._id);
+        } else if (p.service_id) await ctx.db.patch(p._id, { service_id: undefined, status: (p.attendance_previous_status ?? "expected") as "expected" | "away" | "confirmed" | "absent", attendance_previous_status: undefined, updated_at: now() });
     }
-    if (["member", "leader"].includes(person.member_status)) {
-        const currentPlans = await ctx.db.query("attendance_plans").collect();
-        const coveredDays = new Set(currentPlans.filter(p => p.person_id === personId).map(p => p.service_date));
-        for (const event of events.filter(e => e.sunday)) {
+    const sundays = events.filter(e => e.sunday);
+    if (sundays.length && ["member", "leader"].includes(person.member_status)) {
+        const currentPlans = planDatesChanged ? await personPlans() : plans;
+        const coveredDays = new Set(currentPlans.map(p => p.service_date));
+        for (const event of sundays) {
             if (coveredDays.has(event.date)) continue;
             await ctx.db.insert("attendance_plans", { person_id: personId, service_date: event.date, service_id: event.serviceId, status: "attended", generated_from_attendance: true, attendance_previous_status: "expected", created_at: now(), updated_at: now() });
             coveredDays.add(event.date);
         }
     }
-    const refreshed = (await ctx.db.query("gathering_commitments").withIndex("by_person", q => q.eq("person_id", personId)).collect()).filter(c => !c.entered_in_error);
-    const followUps = (await ctx.db.query("follow_ups").withIndex("by_contact", q => q.eq("contact_id", personId)).collect()).filter(f => !f.entered_in_error);
-    for (const f of followUps.filter(f => f.promised_date)) {
-        const matches = events.filter(e => e.date === f.promised_date && (e.type === (f.gathering_type ?? "sunday_service") || ((!f.gathering_type || f.gathering_type === "sunday_service") && e.sunday)));
-        const choices = await candidates(ctx, f.gathering_type ?? "sunday_service", f.promised_date!);
-        await ctx.db.patch(f._id, { promise_fulfilled: matches.length > 0 && choices.length === 1 ? true : f.promise_fulfilled === true ? undefined : f.promise_fulfilled });
+    const refreshed = commitmentsChanged ? await loadCommitments() : commitments;
+    const followUps = interactionsChanged ? await loadInteractions() : interactions;
+    const kept = new Set(refreshed.filter(c => c.response === "yes" && c.resolution === "attended").map(c => `${c.gathering_type}:${c.gathering_date}`));
+    for (const f of followUps) {
+        if (!f.promised_date) continue;
+        const type = f.gathering_type ?? "sunday_service";
+        const matched = events.some(e => e.date === f.promised_date && (e.type === type || (type === "sunday_service" && e.sunday)));
+        const fulfilled = matched && await unambiguous(type, f.promised_date);
+        if (fulfilled) kept.add(`${type}:${f.promised_date}`);
+        await ctx.db.patch(f._id, { promise_fulfilled: fulfilled ? true : f.promise_fulfilled === true ? undefined : f.promise_fulfilled });
     }
     const baseline: any = person.attendance_milestones ?? {
         first_visit_date: person.first_visit_date,
@@ -195,7 +229,6 @@ export async function reconcilePerson(ctx: MutationCtx, personId: Id<"people">) 
     const earliest = events[0];
     // First-timer and first-program markers follow the corrected chronology,
     // including a gathering entered later but held earlier.
-    const serviceAttendance = await ctx.db.query("attendance").withIndex("by_person", q => q.eq("person_id", personId)).collect();
     for (const row of serviceAttendance) {
         const firstTimer = !!earliest && earliest.serviceId === row.service_id
             && (!baseline.first_visit_date || earliest.date <= baseline.first_visit_date)
@@ -206,16 +239,21 @@ export async function reconcilePerson(ctx: MutationCtx, personId: Id<"people">) 
             await reconcileServiceCounts(ctx, row.service_id);
         }
     }
-    const meetingAttendance = await ctx.db.query("meeting_attendance").withIndex("by_person", q => q.eq("person_id", personId)).collect();
-    const personMeetings = await Promise.all(meetingAttendance.map(r => ctx.db.get(r.meeting_id)));
-    for (const row of meetingAttendance) {
-        const meeting = personMeetings.find(g => g?._id === row.meeting_id);
+    // Absent rows cannot be firsts. We only need their meeting if a stale
+    // marker might need clearing, and still ignore missing meetings.
+    const markerRows = meetingAttendance.filter(row => present(row) || row.first_timer || row.first_program_attendance);
+    const missing = new Set(markerRows.map(row => row.meeting_id).filter(id => !meetings.has(id)));
+    await Promise.all([...missing].map(async id => {
+        meetings.set(id, await ctx.db.get(id));
+    }));
+    for (const row of markerRows) {
+        const meeting = meetings.get(row.meeting_id);
         if (!meeting) continue;
         const firstTimer = present(row) && !!earliest && earliest.meetingId === row.meeting_id
             && (!baseline.first_visit_date || earliest.date <= baseline.first_visit_date)
             && (["contact", "guest", "visitor"].includes(person.member_status) || !!row.first_timer);
         const firstProgram = present(row) && !!meeting.program_id && !meetingAttendance.some(other => {
-            const prior = personMeetings.find(g => g?._id === other.meeting_id);
+            const prior = meetings.get(other.meeting_id);
             return present(other) && !!prior && prior.status !== "cancelled" && prior.program_id === meeting.program_id && prior.meeting_date < meeting.meeting_date;
         });
         if (!!row.first_timer !== firstTimer || !!row.first_program_attendance !== firstProgram) await ctx.db.patch(row._id, { first_timer: firstTimer, first_program_attendance: firstProgram });
@@ -228,8 +266,6 @@ export async function reconcilePerson(ctx: MutationCtx, personId: Id<"people">) 
         warmth_score: earliest && canFollowUp(person) ? "hot" : baseline.warmth_score,
     };
     for (const field of Object.keys(derived)) baseline[`applied_${field}`] = derived[field];
-    const kept = new Set(refreshed.filter(c => c.response === "yes" && c.resolution === "attended").map(c => `${c.gathering_type}:${c.gathering_date}`));
-    for (const f of followUps.filter(f => f.promised_date)) if (events.some(e => e.date === f.promised_date && (e.type === (f.gathering_type ?? "sunday_service") || ((!f.gathering_type || f.gathering_type === "sunday_service") && e.sunday))) && (await candidates(ctx, f.gathering_type ?? "sunday_service", f.promised_date!)).length === 1) kept.add(`${f.gathering_type ?? "sunday_service"}:${f.promised_date}`);
     // A person collected through outreach becomes a guest as soon as their
     // first actual church gathering is recorded. Return visits remain guest
     // visits until membership is explicitly recorded.
@@ -309,8 +345,7 @@ export async function setActualAttendance(ctx: MutationCtx, personId: Id<"people
         const service = await ctx.db.get(g.serviceId);
         if (!service) throw new Error("Service not found");
         if (attended) actualDate(service.service_date);
-        await prepareServiceCounts(ctx, g.serviceId);
-        const existing = (await serviceRows(ctx, g.serviceId)).filter(r => r.person_id === personId);
+        const existing = (await prepareServiceCounts(ctx, g.serviceId)).filter(r => r.person_id === personId);
         if (attended && !existing.length) await ctx.db.insert("attendance", { service_id: g.serviceId, person_id: personId, first_timer: ["contact", "guest", "visitor"].includes(person.member_status) && (!person.first_visit_date || person.first_visit_date >= service.service_date), made_salvation_decision: false, gave_tithe: false, created_at: now() });
         for (const r of existing.slice(attended ? 1 : 0)) await ctx.db.delete(r._id);
         await reconcileServiceCounts(ctx, g.serviceId);
@@ -318,7 +353,8 @@ export async function setActualAttendance(ctx: MutationCtx, personId: Id<"people
         const meeting = await ctx.db.get(g.meetingId);
         if (!meeting || meeting.status === "cancelled") throw new Error("Meeting is unavailable");
         if (attended) actualDate(meeting.meeting_date);
-        const existing = (await meetingRows(ctx, g.meetingId)).filter(r => r.person_id === personId);
+        const existing = await ctx.db.query("meeting_attendance")
+            .withIndex("by_meeting_person", q => q.eq("meeting_id", g.meetingId!).eq("person_id", personId)).collect();
         if (attended) {
             if (existing[0]) await ctx.db.patch(existing[0]._id, { attended: true, status: "present" });
             else await ctx.db.insert("meeting_attendance", { meeting_id: g.meetingId, person_id: personId, attended: true, status: "present", first_timer: ["contact", "guest", "visitor"].includes(person.member_status) && (!person.first_visit_date || person.first_visit_date >= meeting.meeting_date), created_at: now() });
@@ -329,10 +365,11 @@ export async function setActualAttendance(ctx: MutationCtx, personId: Id<"people
     } else throw new Error("Choose a gathering");
     await reconcilePerson(ctx, personId);
 }
-export async function syncServiceAttendance(ctx: MutationCtx, serviceId: Id<"services">, data: Array<{ person_id: Id<"people">; first_timer?: boolean; gave_tithe?: boolean; made_salvation_decision?: boolean }>, explicit?: Partial<Doc<"services">>) {
+export async function syncServiceAttendance(ctx: MutationCtx, serviceId: Id<"services">, data: Array<{ person_id: Id<"people">; first_timer?: boolean; gave_tithe?: boolean; made_salvation_decision?: boolean }>, explicit?: Partial<Doc<"services">>, preparedRows?: readonly Doc<"attendance">[]) {
     if (data.length) actualDate((await ctx.db.get(serviceId))?.service_date ?? "");
-    await prepareServiceCounts(ctx, serviceId);
-    const existing = await serviceRows(ctx, serviceId);
+    // Reuse only the register prepared in this mutation, before any attendance edits.
+    const existing = preparedRows ?? await prepareServiceCounts(ctx, serviceId);
+    if (existing.some(row => row.service_id !== serviceId)) throw new Error("Attendance belongs to another service");
     const incoming = new Map(data.map(r => [r.person_id, r]));
     for (const row of existing) {
         const next = incoming.get(row.person_id);
@@ -348,9 +385,8 @@ export async function syncServiceAttendance(ctx: MutationCtx, serviceId: Id<"ser
     await finalizeRecordedSundayExpectations(ctx, serviceId, data.length > 0 || Number(explicit?.total_attendance || 0) > 0);
 }
 
-export async function confirmExplicitFirstVisit(ctx: MutationCtx, personId: Id<"people">, serviceId: Id<"services">) {
-    const attendance = await serviceRows(ctx, serviceId);
-    if (!attendance.some(row => row.person_id === personId)) throw new Error("Record this person's attendance before confirming a first visit");
+export async function confirmExplicitFirstVisit(ctx: MutationCtx, attendance: Doc<"attendance">) {
+    const { person_id: personId, service_id: serviceId } = attendance;
     const evidence = await ctx.db.query("attendance_visit_evidence")
         .withIndex("by_person", q => q.eq("person_id", personId)).collect();
     if (evidence.some(row => row.kind === "explicit_first_visit" && row.service_id === serviceId)) return;

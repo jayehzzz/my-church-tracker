@@ -132,6 +132,7 @@
   }
 
   async function loadRouteEstimate(person, moveMap = true) {
+    if (isDemoMode()) return;
     const personId = person.id || person._id;
     focusedId = personId;
     if (moveMap) mapComponent?.flyTo(person.lat, person.lng, personId);
@@ -206,7 +207,12 @@
   {:else}
     <div class="map-layout">
       <div class="map-canvas">
-        {#if visibleMapped.length || churchLocation}
+        {#if isDemoMode()}
+          <div class="empty">
+            <h3>External maps are off in demo mode</h3>
+            <p>Use the list to explore fictional profiles and addresses.</p>
+          </div>
+        {:else if visibleMapped.length || churchLocation}
           <LeafletMap bind:this={mapComponent} people={visibleMapped} {churchLocation} {routeEstimate} onPersonSelected={focusPerson} onPersonHovered={previewPerson} scrollWheelZoom={false} />
         {:else}
           <div class="empty">
@@ -233,13 +239,14 @@
               <p class="journey-status">{peopleService.formatJourneyStatus(person.member_status)}</p>
               <p>{personAddress(person) || "No address recorded"}</p>
               <div class="person-actions">
-                {#if hasMapLocation(person)}
+                {#if hasMapLocation(person) && !isDemoMode()}
                   <button type="button" onclick={() => focusPerson(person)} aria-label="Show {person.first_name} {person.last_name} on map">Show on map</button>
                 {:else}
                   <button type="button" onclick={() => onEditPerson?.(person)}>Edit address</button>
                 {/if}
                 <a href="/people/{encodeURIComponent(person.id || person._id)}" onclick={(event) => { if (onOpenProfile) { event.preventDefault(); onOpenProfile(person.id || person._id); } }}>View profile →</a>
               </div>
+              {#if !isDemoMode()}
               <div class="lookup-actions">
                 {#if mapLookupQuery(person)}
                   <span>{hasMapLocation(person) ? "Directions:" : "Need help finding the right address?"}</span>
@@ -249,6 +256,7 @@
                   <span>Add an address, town and postcode to create a map pin.</span>
                 {/if}
               </div>
+              {/if}
               {#if routeEstimate?.personId === (person.id || person._id)}
                 <p class="route-estimate" aria-live="polite">
                   {routeEstimate.status === "loading" ? "Calculating car journey from church…" : routeEstimate.status === "ready" ? `By car from church: ${routeEstimate.distanceLabel} · about ${routeEstimate.durationLabel}` : "Car journey estimate is unavailable right now."}
@@ -261,10 +269,12 @@
         </ul>
       </aside>
     </div>
+    {#if !isDemoMode()}
     <footer aria-label="Map legend">
       <span><i class="leader"></i>Leader</span><span><i class="member"></i>Member</span><span><i class="contact"></i>Outreach Contact</span><span><i class="guest"></i>Non-member</span><span><i class="archived"></i>Archived</span>
       {#if churchLocation}<span><i class="church"></i>{churchLocation.name}</span>{/if}<span class="map-hint">Select a pin to view a profile. Use + / − to zoom.</span>
     </footer>
+    {/if}
   {/if}
 </section>
 </FullscreenWrapper>

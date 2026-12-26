@@ -1,14 +1,11 @@
+import { requestTimeout } from "./requestTimeout.js";
 import { developmentGatherings, developmentPresent } from "../utils/developmentRecords.js";
 import { mockMeetingPrograms } from "./meetingProgramsService.js";
 import { api } from "../../../convex/_generated/api.js";
 import { mockPeople, mockEvangelismContacts, mockServices, mockMeetings, mockAttendance, getPersonById as getMockPersonById } from "../data/mockData.js";
-import { getConvexHttpClient, isDemoMode, unavailableError } from "$lib/convex.js";
+import { getConvexHttpClient as getClient, isDemoMode, unavailableError } from "$lib/convex.js";
 
 export { getMockPersonById };
-
-function getClient() {
-  return getConvexHttpClient();
-}
 
 const unavailable = () => ({ data: null, error: unavailableError() });
 
@@ -18,14 +15,7 @@ function isConvexId(id) {
   return /^[0-9a-z_-]{15,}$/i.test(id);
 }
 
-function withTimeout(promise, timeoutMs = 3500) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) =>
-      setTimeout(() => reject(new Error("Convex request timed out")), timeoutMs)
-    )
-  ]);
-}
+const withTimeout = requestTimeout(3500);
 
 // Helper to map _id to id
 export function normalizeJourneyStatus(status) {

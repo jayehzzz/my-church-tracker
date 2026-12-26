@@ -63,6 +63,21 @@ const meetings = [
 ];
 
 describe("meeting analytics", () => {
+  it("counts a return only on a later day and counts each first-timer once", () => {
+    const first = { ...meetings[0], attendance_records: [
+      { person_id: "p1", status: "present", first_timer: true },
+      { person_id: "p2", status: "present", first_timer: true },
+    ] };
+    const sameDay = { ...first, id: "later-today" };
+    const later = { ...meetings[1], attendance_records: [
+      { person_id: "p1", status: "present", first_timer: true },
+      { person_id: "p2", status: "absent" },
+    ] };
+    expect(buildMeetingAnalytics([sameDay, first], programs).metrics.returnRate).toBe(0);
+    expect(buildMeetingAnalytics([later, first, sameDay], programs).metrics).toMatchObject({
+      firstTimers: 2, returnRate: 50,
+    });
+  });
   it("combines attendance, programme-firsts, return rate, and roster rate", () => {
     const analytics = buildMeetingAnalytics(meetings, programs);
 

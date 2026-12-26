@@ -14,6 +14,21 @@ import {
 } from "./geocodingService.js";
 
 describe("geocodingService", () => {
+  it("keeps demo searches, map pins and directions off public services", async () => {
+    const fetchImpl = vi.fn();
+    const address = "12 Fictional Fixture Lane";
+    vi.stubEnv("VITE_APP_MODE", "demo");
+    try {
+      expect(await searchAddressCandidates(address, { fetchImpl })).toEqual([]);
+      expect(await geocodeAddress(address, { fetchImpl })).toBeNull();
+      expect(externalMapLookupUrl("google", address)).toBe("");
+      expect(externalMapLookupUrl("waze", address)).toBe("");
+      expect(fetchImpl).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("normalizes whitespace before looking up an address", () => {
     expect(normalizeGeocodingAddress("  Castle House,   Milton Keynes  ")).toBe("Castle House, Milton Keynes");
     expect(extractUkPostcode("86 St Catherines Ave, Luton LU3 1QQ")).toBe("LU3 1QQ");

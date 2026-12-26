@@ -1,6 +1,7 @@
+import { requestTimeout } from "./requestTimeout.js";
 import { api } from "../../../convex/_generated/api.js";
-import { mockServices, mockAttendance, mockPeople, getServiceById as getMockServiceById } from "../data/mockData.js";
-import { getConvexClient, getConvexHttpClient, isDemoMode, unavailableError } from "$lib/convex.js";
+import { mockServices, getServiceById as getMockServiceById } from "../data/mockData.js";
+import { getConvexClient, getConvexHttpClient as getClient, isDemoMode, unavailableError } from "$lib/convex.js";
 
 // Keep the people list aligned with attendance and newly recorded services.
 export async function watchServiceWorkspace({ onServices, onPeople, onAttendance, onError } = {}) {
@@ -16,10 +17,6 @@ export async function watchServiceWorkspace({ onServices, onPeople, onAttendance
   } catch (error) { stops.forEach(stop => stop()); onError?.(error); return () => {}; }
 }
 
-function getClient() {
-  return getConvexHttpClient();
-}
-
 const unavailable = () => ({ data: null, error: unavailableError() });
 
 function isConvexId(id) {
@@ -28,14 +25,7 @@ function isConvexId(id) {
   return /^[0-9a-z_-]{15,}$/i.test(id);
 }
 
-function withTimeout(promise, timeoutMs = 3500) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) =>
-      setTimeout(() => reject(new Error("Convex request timed out")), timeoutMs)
-    )
-  ]);
-}
+const withTimeout = requestTimeout(3500);
 
 // Helper to map _id to id for consistent frontend usage
 function mapDoc(doc) {
@@ -123,26 +113,7 @@ export async function record(recordData) {
   const client = getClient();
 
   if (!client || (id && !isConvexId(id))) {
-    if (!isDemoMode()) return unavailable();
-    const serviceId = id || `mock-${Date.now()}`;
-    const individuals = attendanceData
-      .map((record) => mockPeople.find((person) => String(person.id || person._id) === String(record.person_id)))
-      .filter(Boolean);
-    const saved = { ...serviceData, id: serviceId, individuals };
-    const index = mockServices.findIndex((service) => String(service.id || service._id) === String(serviceId));
-    if (index === -1) mockServices.unshift(saved);
-    else mockServices[index] = { ...mockServices[index], ...saved };
-
-    for (let index = mockAttendance.length - 1; index >= 0; index -= 1) {
-      if (String(mockAttendance[index].service_id) === String(serviceId)) mockAttendance.splice(index, 1);
-    }
-    mockAttendance.push(...attendanceData.map((record, attendanceIndex) => ({
-      ...record,
-      id: `mock-attendance-${Date.now()}-${attendanceIndex}`,
-      service_id: serviceId,
-      created_at: new Date().toISOString(),
-    })));
-    return { data: mockServices.find((service) => String(service.id || service._id) === String(serviceId)), error: null };
+    return unavailable();
   }
 
   try {

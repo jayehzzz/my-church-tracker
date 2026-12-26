@@ -46,9 +46,12 @@ export const create = mutationFor("attendance:create")({
     },
     handler: async (ctx, args) => {
         const { service_id, ...row } = args;
-        const existing = await serviceRows(ctx, service_id);
+        const existing = await prepareServiceCounts(ctx, service_id);
         const current = existing.find(r => r.person_id === row.person_id);
-        await syncServiceAttendance(ctx, service_id, [...existing.filter(r => r.person_id !== row.person_id).map(({person_id, first_timer, gave_tithe, made_salvation_decision}) => ({person_id, first_timer, gave_tithe, made_salvation_decision})), { ...current && { first_timer: current.first_timer, gave_tithe: current.gave_tithe, made_salvation_decision: current.made_salvation_decision }, ...row }]);
+        const others = existing.filter(r => r.person_id !== row.person_id)
+            .map(({person_id, first_timer, gave_tithe, made_salvation_decision}) => ({person_id, first_timer, gave_tithe, made_salvation_decision}));
+        const updated = { ...current && { first_timer: current.first_timer, gave_tithe: current.gave_tithe, made_salvation_decision: current.made_salvation_decision }, ...row };
+        await syncServiceAttendance(ctx, service_id, [...others, updated], undefined, existing);
         return (await serviceRows(ctx, service_id)).find(r => r.person_id === row.person_id);
 
     },
@@ -71,9 +74,9 @@ export const update = mutationFor("attendance:update")({
         if (!existing) throw new Error("Attendance not found");
         const next = { ...existing, ...updates };
         if (!await ctx.db.get(next.person_id)) throw new Error("Person not found");
-        await prepareServiceCounts(ctx, existing.service_id);
-        if (next.service_id !== existing.service_id) await prepareServiceCounts(ctx, next.service_id);
-        const duplicates = (await serviceRows(ctx, next.service_id)).filter(r => r.person_id === next.person_id && r._id !== id);
+        const current = await prepareServiceCounts(ctx, existing.service_id);
+        const destination = next.service_id === existing.service_id ? current : await prepareServiceCounts(ctx, next.service_id);
+        const duplicates = destination.filter(r => r.person_id === next.person_id && r._id !== id);
         for (const duplicate of duplicates) await ctx.db.delete(duplicate._id);
         await ctx.db.patch(id, updates);
         await reconcileServiceCounts(ctx, existing.service_id);
@@ -163,9 +166,10 @@ export const bulkCreate = mutationFor("attendance:bulkCreate")({
         const result = [];
         for (const serviceId of new Set(args.records.map(r => r.service_id))) {
             const incoming = args.records.filter(r => r.service_id === serviceId);
-            const rows = new Map((await serviceRows(ctx, serviceId)).map(({person_id, first_timer, gave_tithe, made_salvation_decision}) => [person_id, {person_id, first_timer, gave_tithe, made_salvation_decision}]));
+            const existing = await prepareServiceCounts(ctx, serviceId);
+            const rows = new Map(existing.map(({person_id, first_timer, gave_tithe, made_salvation_decision}) => [person_id, {person_id, first_timer, gave_tithe, made_salvation_decision}]));
             for (const { service_id, ...row } of incoming) rows.set(row.person_id, { first_timer: undefined, gave_tithe: undefined, made_salvation_decision: undefined, ...rows.get(row.person_id), ...row });
-            await syncServiceAttendance(ctx, serviceId, [...rows.values()]);
+            await syncServiceAttendance(ctx, serviceId, [...rows.values()], undefined, existing);
             result.push(...(await serviceRows(ctx, serviceId)).filter(r => incoming.some(i => i.person_id === r.person_id)));
         }
         return result;

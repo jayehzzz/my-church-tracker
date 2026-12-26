@@ -75,20 +75,17 @@ cd my-church-tracker
 npm install
 ```
 
-### 3. Configure local environment
+### 3. Try the local demo
 
-Copy `.env.example` to an untracked `.env.local` and set `VITE_APP_ENV=development`,
-`VITE_APP_MODE=live`, the development `VITE_CONVEX_URL`, and the Auth0 values.
-For a walkthrough with no backend, use an untracked `.env.demo.local` with
-`VITE_APP_ENV=development` and `VITE_APP_MODE=demo`, then start with the demo mode.
-Demo records are browser-local and must never contain real church information.
-
-### 4. Start the development server
 ```bash
-npm run dev
+npm run dev:demo
 ```
 
-Visit `http://localhost:5173` in your browser to see the app running!
+Open the printed local address and choose **People**. Look for the demo notice and sample people. No account, backend or environment file is needed. Use fictional examples only. Some actions are read-only and demo edits stay in this browser. Stop the server with Ctrl+C.
+
+### 4. Optional connected development
+
+For a separate development deployment, copy `.env.example` to an untracked `.env.local` and set `VITE_APP_ENV=development`, `VITE_APP_MODE=live`, a development `VITE_CONVEX_URL` and the Auth0 values. Then run `npm run dev`.
 
 ### Checks and release workflow
 

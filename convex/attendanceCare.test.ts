@@ -2,6 +2,7 @@ import { convexTest } from "convex-test";
 import { describe, it, expect } from "vitest";
 import schema from "./schema";
 import { api } from "./_generated/api";
+import { reconcilePerson } from "./lib/attendanceWorkflow";
 const modules = import.meta.glob(["./**/*.ts", "!./**/*.test.ts"]);
 const stamp = "2026-08-01T10:00:00Z";
 async function fixture() {
@@ -21,6 +22,99 @@ async function fixture() {
 const checkin = (person_id: any) => ({ person_id, first_timer: true, made_salvation_decision: false, gave_tithe: false });
 
 describe("authoritative attendance transactions", () => {
+    it("queries only the person's plans and refreshes covered Sundays after a date correction", async () => {
+        const { t, ids } = await fixture();
+        await t.run(async ctx => {
+            const oldDay = "2026-08-02", newDay = "2026-08-09";
+            await ctx.db.patch(ids.person, { member_status: "member" });
+            const plan = { service_date: oldDay, status: "confirmed" as const, created_at: stamp, updated_at: stamp };
+            const other = await ctx.db.insert("attendance_plans", { ...plan, person_id: ids.leader });
+            const add = async (service_date: string) => {
+                const service_id = await ctx.db.insert("services", { service_date, service_type: "sunday_service", created_at: stamp });
+                await ctx.db.insert("attendance", { service_id, person_id: ids.person, created_at: stamp });
+                return service_id;
+            };
+            const moved = await add(newDay), remaining = await add(oldDay);
+            const existing = await ctx.db.insert("attendance_plans", { ...plan, person_id: ids.person, service_id: moved, notes: "Keep me" });
+            const planReads: number[] = [];
+            const db = new Proxy(ctx.db, {
+                get(target, key) {
+                    if (key !== "query") return Reflect.get(target, key);
+                    return (table: string) => {
+                        const query = target.query(table);
+                        if (table !== "attendance_plans") return query;
+                        return {
+                            withIndex(name: string, range: any) {
+                                expect(name).toBe("by_person_date");
+                                return { async collect() {
+                                    const rows = await query.withIndex(name, range).collect();
+                                    expect(rows.every(row => row.person_id === ids.person)).toBe(true);
+                                    planReads.push(rows.length);
+                                    return rows;
+                                } };
+                            },
+                        };
+                    };
+                },
+            });
+            await reconcilePerson({ ...ctx, db }, ids.person);
+            expect(await ctx.db.get(existing)).toMatchObject({ service_date: newDay, notes: "Keep me", status: "attended" });
+            expect(await ctx.db.get(other)).toMatchObject({ status: "confirmed", service_date: oldDay });
+            const generated = (await ctx.db.query("attendance_plans").collect()).filter(p => p.generated_from_attendance);
+            expect(generated).toMatchObject([{ service_id: remaining, service_date: oldDay }]);
+            planReads.length = 0;
+            await reconcilePerson({ ...ctx, db }, ids.person);
+            expect(planReads).toEqual([2]);
+        });
+    });
+    it("keeps one promise per day and clears ambiguous or absent attendance on a later correction", async () => {
+        const { t, ids } = await fixture();
+        await t.run(async ctx => {
+            const day = "2026-08-02";
+            const service = { service_type: "sunday_service", service_date: day, created_at: stamp };
+            const service_id = await ctx.db.insert("services", service);
+            await ctx.db.insert("attendance", { service_id, person_id: ids.person, created_at: stamp });
+            const promise = (promised_date: string) => ctx.db.insert("follow_ups", {
+                contact_id: ids.person, leader_id: ids.leader, follow_up_date: day, method: "call",
+                outcome: "yes", promised_date, promise_fulfilled: true, created_at: stamp,
+            });
+            const first = await promise(day), second = await promise(day), absent = await promise("2026-08-09");
+            await reconcilePerson(ctx, ids.person);
+            expect((await ctx.db.get(ids.person))?.promises_kept).toBe(1);
+            expect((await ctx.db.get(absent))?.promise_fulfilled).toBeUndefined();
+            await ctx.db.insert("services", service);
+            await reconcilePerson(ctx, ids.person);
+            expect((await ctx.db.get(first))?.promise_fulfilled).toBeUndefined();
+            expect((await ctx.db.get(second))?.promise_fulfilled).toBeUndefined();
+            expect((await ctx.db.get(ids.person))?.promises_kept).toBe(0);
+        });
+    });
+    it("checks in one person once and leaves another person's absence intact", async () => {
+        const { t, ids, owner } = await fixture();
+        const meetingId = await t.run(async ctx => {
+            const meeting_id = await ctx.db.insert("meetings", { meeting_type: "bacenta", meeting_date: "2026-08-05", status: "completed", created_at: stamp });
+            for (const person_id of [ids.person, ids.person, ids.leader]) {
+                await ctx.db.insert("meeting_attendance", { person_id, meeting_id, status: "absent", created_at: stamp });
+            }
+            return meeting_id;
+        });
+        const result = await owner.mutation(api.meetings.addAttendee, { meetingId, personId: ids.person });
+        expect(result).toMatchObject({ person_id: ids.person, status: "present" });
+        const all = await t.run(ctx => ctx.db.query("meeting_attendance").collect());
+        expect(all).toHaveLength(2);
+        expect(all.find(r => r.person_id === ids.leader)?.status).toBe("absent");
+    });
+    it("retains separate evidence for each confirmed first visit across register edits", async () => {
+        const { t, ids, service } = await fixture();
+        const another = await t.run(ctx => ctx.db.insert("people", { first_name: "Another", last_name: "Fixture", member_status: "guest", created_at: stamp, updated_at: stamp }));
+        const register = { total_attendance: 3, guests_count: 2, attendanceData: [ids.person, another].map(id => ({ ...checkin(id), explicit_first_visit: true })) };
+        const saved = await service(register);
+        const edited = await service({ ...register, id: saved!._id });
+        expect(edited!.individuals).toHaveLength(2);
+        expect(edited!.unnamed_attendance_count).toBe(1);
+        const evidence = await t.run(ctx => ctx.db.query("attendance_visit_evidence").collect());
+        expect(evidence.map(row => row.person_id).sort()).toEqual([ids.person, another].sort());
+    });
     it("recognises a Sunday special service for follow-up and marks an outreach contact's first visit", async () => {
         const { t, owner, ids, service, commitment } = await fixture();
         await t.run(ctx => ctx.db.patch(ids.person, { member_status: "contact", contact_date: "2026-09-11", entry_point: "evangelism" }));
@@ -185,6 +279,39 @@ describe("authoritative attendance transactions", () => {
 });
 
 describe("care history and contact policies", () => {
+    it("reconciles edited notes after a late create without duplicating care, history or tasks", async () => {
+        const { t, owner, ids, care } = await fixture();
+        const source = await owner.mutation(api.crm.createTask, { personId: ids.person, assignedLeaderId: ids.leader, dueDate: "2026-08-02", taskType: "member_care" });
+        const initial = { request_id: "late", source_task_id: source!._id, notes: "Original" };
+        const visit = await care(initial);
+        const retry = { ...initial, retry: { notes: initial.notes }, notes: "Edited" };
+        expect(await care(retry)).toMatchObject({ _id: visit!._id, notes: "Edited" });
+        expect(await care(retry)).toMatchObject({ _id: visit!._id, notes: "Edited" });
+        expect(await care(initial)).toMatchObject({ _id: visit!._id, notes: "Edited" });
+        expect(await t.run(ctx => ctx.db.query("visitations").collect())).toHaveLength(1);
+        expect(await t.run(ctx => ctx.db.query("follow_ups").collect())).toMatchObject([{ notes: "Edited" }]);
+        expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toHaveLength(2);
+        expect(await t.run(ctx => ctx.db.get(source!._id))).toMatchObject({ status: "completed", notes: "Edited" });
+        await expect(care({ ...retry, request_id: "other" })).rejects.toThrow(/history/i);
+    });
+    it("keeps the new notes when a retry arrives before the first request and supports clearing notes", async () => {
+        const { t, care } = await fixture();
+        await care({ request_id: "first", notes: "New", retry: { notes: "Original" } });
+        expect(await care({ request_id: "first", notes: "Original" })).toMatchObject({ notes: "New" });
+        await care({ request_id: "clear", notes: "Old" });
+        const cleared = await care({ request_id: "clear", retry: { notes: "Old" } });
+        expect(cleared?.notes ?? "").toBe("");
+        expect(await t.run(ctx => ctx.db.query("visitations").collect())).toHaveLength(2);
+    });
+    it("does not replace a subsequent correction or apply a retry to a different visit", async () => {
+        const { t, owner, care } = await fixture();
+        const visit = await care({ request_id: "conflict", notes: "Original" });
+        const retry = { request_id: "conflict", retry: { notes: "Original" }, notes: "Draft" };
+        await expect(care({ ...retry, visit_date: "2026-07-31" })).rejects.toThrow(/history/i);
+        await owner.mutation(api.visitations.update, { id: visit!._id, notes: "Other correction" });
+        await expect(care(retry)).rejects.toThrow(/history/i);
+        expect((await t.run(ctx => ctx.db.get(visit!._id)))?.notes).toBe("Other correction");
+    });
     it("keeps one corrected timeline, chronological caches and completed tasks after edits", async () => {
         const { t, owner, ids, care } = await fixture();
         const v = await care({ request_id: "care-retry", notes: "Original" });

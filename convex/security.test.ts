@@ -46,6 +46,19 @@ async function fixture() {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("public backend boundaries", () => {
+  it("keeps a care retry scoped to the original leader with current confidential access", async () => {
+    const { t, as, ids } = await fixture();
+    const payload = { request_id: "visit-retry", person_id: ids.assigned, visit_date: "2026-09-05",
+      outcome: "welcomed_encouraged", follow_up_required: false, notes: "Original" };
+    const visit = await as("pastoral").mutation(api.visitations.create, payload);
+    const retry = { ...payload, retry: { notes: "Original" }, notes: "New" };
+    await expect(as("owner").mutation(api.visitations.create, retry)).rejects.toThrow(/history/i);
+    await expect(as("leader").mutation(api.visitations.create, retry)).rejects.toThrow(/FORBIDDEN/);
+    await t.run(ctx => ctx.db.patch(ids.users.pastoral, { can_view_confidential: false }));
+    await expect(as("pastoral").mutation(api.visitations.create, retry)).rejects.toThrow(/FORBIDDEN/);
+    expect((await t.run(ctx => ctx.db.get(visit!._id)))?.notes).toBe("Original");
+  });
+
   it("distinguishes same-name sign-ins and marks the current account without exposing identity IDs", async () => {
     const { t, as } = await fixture();
     const identity = { issuer: "https://identity.example/", subject: "auth0|new-password", email: "jayden@example.test", emailVerified: true };
