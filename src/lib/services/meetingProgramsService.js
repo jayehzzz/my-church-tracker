@@ -112,12 +112,12 @@ function slugify(name) {
     .replace(/^-|-$/g, "");
 }
 
-export async function initialize() {
+export async function addMissingDefaults() {
   const client = getClient();
-  if (!client) return isDemoMode() ? { data: mockMeetingPrograms, error: null } : unavailable();
+  if (!client) return unavailable();
   try {
-    await withTimeout(client.mutation(api.meetingPrograms.ensureDefaults), 6000);
-    return { data: true, error: null };
+    const data = await withTimeout(client.mutation(api.meetingPrograms.ensureDefaults), 6000);
+    return { data, error: null };
   } catch (error) {
     return { data: null, error };
   }
