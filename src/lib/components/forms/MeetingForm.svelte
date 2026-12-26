@@ -50,6 +50,7 @@
   let selectedPersonIds = $state(new Set());
   let expectedIds = $state(new Set());
   let excusedIds = $state(new Set());
+  let hasDatedRoster = $state(false);
   let confirmedAbsences = $state(false);
   let firstTimerIds = $state(new Set());
   let attendeeFilter = $state("roster");
@@ -175,7 +176,8 @@
     selectedPersonIds = new Set(rows.filter(row => row.status === "present").map(row => row.person_id));
     excusedIds = new Set(rows.filter(row => row.status === "excused").map(row => row.person_id));
     firstTimerIds = new Set(rows.filter(row => row.first_timer).map(row => row.person_id));
-    confirmedAbsences = Boolean(saved?.attendance_completed_at);
+    hasDatedRoster = Boolean(saved?.attendance_completed_at);
+    confirmedAbsences = hasDatedRoster;
     activeTab = saved ? "attendance" : "details";
     attendeeFilter = expectedIds.size ? "roster" : saved ? "all" : "members";
     markComplete = saved?.status !== "attendance_needed";
@@ -233,6 +235,7 @@
   function handleProgramChange(programId) {
     const program = programs.find((item) => String(item.id) === String(programId));
     formData.program_id = programId;
+    if (hasDatedRoster) return;
     expectedIds = new Set((program?.member_ids || []).map(String));
     excusedIds = new Set();
     confirmedAbsences = false;
@@ -661,7 +664,11 @@
 
         {#if recordingMode === "programme" && rosterIds.size > 0 && attendeeFilter === "roster"}
           <p class="rounded-lg bg-secondary/30 px-3 py-2 text-xs text-muted-foreground">
-            These are the regular people expected for {selectedProgram()?.name}. They are preloaded here each time; only people you mark are counted as present.
+            {#if hasDatedRoster}
+              Changing the programme keeps the people expected on the meeting date and their absence marks.
+            {:else}
+              These are the regular people expected for {selectedProgram()?.name}. They are preloaded here each time. Only people you mark are counted as present.
+            {/if}
           </p>
         {/if}
 

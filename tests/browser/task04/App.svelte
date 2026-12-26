@@ -17,6 +17,13 @@
   let guestForecast = $state({});
   async function refreshGuests() { const result = await getDashboard({ serviceDate: '2026-10-18' }); guestRows = result.data?.guest_invitations || []; guestForecast = result.data?.attendance_forecast || {}; await refresh(); }
   import ServiceForm from '$lib/components/forms/ServiceForm.svelte';
+  import { getAll as getPrograms } from '$lib/services/meetingProgramsService.js';
+  let programs = $state([]);
+  async function editMeeting() {
+    programs = (await getPrograms()).data;
+    editingMeeting = state.meetings[0];
+    meetingOpen = true;
+  }
   import MeetingForm from '$lib/components/forms/MeetingForm.svelte';
   import VisitationForm from '$lib/components/forms/VisitationForm.svelte';
   import GatheringAttendanceDialog from '$lib/components/crm/GatheringAttendanceDialog.svelte';
@@ -50,7 +57,7 @@
       <button onclick={()=>actualOpen=true}>Resolve CRM attendance</button>
       <button onclick={()=>{editingMeeting=null;meetingOpen=true;}}>Record meeting</button>
       {#if state.meetings.length}
-        <button onclick={()=>{editingMeeting=state.meetings[0];meetingOpen=true;}}>Edit saved meeting</button>
+        <button onclick={editMeeting}>Edit saved meeting</button>
       {/if}
       <button onclick={()=>{editingCare=null;careOpen=true;}}>Log care</button>
       {#if state.care.length}
@@ -77,7 +84,7 @@
     {/if}
     <ExpectedGuests rows={guestRows} serviceDate="2026-10-18" today="2026-10-19" canManage={true} forecast={guestForecast} onChanged={refreshGuests} />
     <ServiceForm bind:isOpen={serviceOpen} service={newService ? null : {...state.services[0],id:state.services[0]._id}} serviceRecords={state.services} onsave={refresh} />
-    <MeetingForm bind:isOpen={meetingOpen} meeting={editingMeeting} people={mappedPeople} initialOneOff={true} onsave={refresh} />
+    <MeetingForm {programs} bind:isOpen={meetingOpen} meeting={editingMeeting} people={mappedPeople} initialOneOff={true} onsave={refresh} />
     <VisitationForm bind:isOpen={careOpen} visitation={editingCare} people={mappedPeople} initialPersonId={state.ids.person} onsave={refresh} />
     <GatheringAttendanceDialog bind:isOpen={actualOpen} gatheringDate="2026-08-02" personName="Browser Guest" onconfirm={resolve} />
   {/if}

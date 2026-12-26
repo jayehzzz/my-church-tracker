@@ -43,3 +43,39 @@ test("a second meeting editor keeps their draft and cannot undo a check-in", asy
   await expect(second.getByText("Meeting 2026-08-05: total 4, unnamed 3")).toBeVisible();
   await second.close();
 });
+
+test("moving a completed meeting preserves its dated roster and excuses", async ({ page }) => {
+  const fixtureId = "programme-switch-" + Date.now();
+  async function request(kind, name, args) {
+    const response = await page.request.post("/__task04", { data: { fixtureId, kind, name, args } });
+    const result = await response.json();
+    expect(result.error).toBeFalsy();
+    return result.data;
+  }
+  const { ids } = await request("state");
+  const programme = (name, person) => request("mutation", "meetingPrograms:create", {
+    name, code: name.toLowerCase(), category: "bacenta", meeting_type: "bacenta",
+    default_format: "in_person", member_ids: [person],
+  });
+  const east = await programme("Eastside", ids.person);
+  const west = await programme("Westside", ids.leader);
+  const meeting = await request("mutation", "meetings:record", {
+    meeting_date: "2026-08-05", meeting_type: "bacenta", program_id: east._id,
+    markComplete: true, attendanceData: [{ person_id: ids.person, status: "excused" }],
+  });
+
+  await page.goto("/tests/browser/task04/?fixture=" + fixtureId);
+  await page.getByRole("button", { name: "Edit saved meeting" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: /Meeting details/ }).click();
+  await dialog.getByText("Eastside", { exact: true }).click();
+  await dialog.getByText("Westside", { exact: true }).click();
+  await dialog.getByRole("button", { name: /2. Attendance/ }).click();
+  await expect(dialog.getByRole("button", { name: "Excused ✓" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Save attendance" }).click();
+  await expect(dialog).toBeHidden();
+  const saved = await request("query", "meetings:getForEdit", { id: meeting._id });
+  expect(saved.meeting.program_id).toBe(west._id);
+  expect(saved.expectedIds).toEqual([ids.person]);
+  expect(saved.attendanceData).toEqual([expect.objectContaining({ person_id: ids.person, status: "excused" })]);
+});
