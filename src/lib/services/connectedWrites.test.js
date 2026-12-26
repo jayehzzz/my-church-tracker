@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getConvexHttpClient, isDemoMode } from "$lib/convex.js";
 import { record } from "./servicesService.js";
+import { mergeReviewed } from "./peopleService.js";
 import { create, update, remove } from "./visitationsService.js";
 
 vi.mock("$lib/convex.js", () => ({
@@ -49,6 +50,21 @@ describe.each([
     expect((await write(valid)).error).toBeNull();
     expect(mutation).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+it("submits the linked record counts shown in the merge preview", async () => {
+  getConvexHttpClient.mockReturnValue({ mutation });
+  mutation.mockResolvedValue({ archived: true });
+  const relationshipCounts = { attendance: 1, guestInvitations: 0 };
+  const result = await mergeReviewed({
+    source: { id: "duplicate" }, target: { id: valid },
+    sourceUpdatedAt: "2026-09-01", targetUpdatedAt: "2026-09-02", relationshipCounts,
+  });
+  expect(result.error).toBeNull();
+  expect(mutation).toHaveBeenCalledWith(expect.anything(), {
+    sourceId: "duplicate", targetId: valid, sourceUpdatedAt: "2026-09-01", targetUpdatedAt: "2026-09-02",
+    expectedRelationshipCounts: relationshipCounts,
   });
 });
 

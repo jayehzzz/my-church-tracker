@@ -228,6 +228,7 @@ export async function mergeReviewed(preview) {
       targetId: preview.target.id,
       sourceUpdatedAt: preview.sourceUpdatedAt,
       targetUpdatedAt: preview.targetUpdatedAt,
+      expectedRelationshipCounts: preview.relationshipCounts,
     }), 8000);
     return { data, error: null };
   } catch (error) {
