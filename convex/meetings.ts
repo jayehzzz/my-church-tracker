@@ -689,8 +689,9 @@ export const record = mutationFor("meetings:record")({
         if (meetingId) {
             await ctx.db.patch(meetingId, { ...data, updated_at: new Date().toISOString() });
         } else meetingId = await ctx.db.insert("meetings", { ...data, request_id, created_at: new Date().toISOString() });
-        const register = snapshot && (!data.program_id || data.program_id === snapshot.meeting.program_id)
-            ? snapshot.register : undefined;
+        // Only unfinished meetings need the new programme's roster. Keep confirmed removals in the dated register.
+        const reloadRoster = data.program_id && data.program_id !== snapshot?.meeting.program_id && !snapshot?.meeting.attendance_completed_at;
+        const register = reloadRoster ? undefined : snapshot?.register;
         await syncMeetingAttendance(ctx, { meetingId, attendanceData, unnamedGuestsCount: data.unnamed_guests_count ?? 0, markComplete }, register);
         return await hydrateMeeting(ctx, await ctx.db.get(meetingId));
     },

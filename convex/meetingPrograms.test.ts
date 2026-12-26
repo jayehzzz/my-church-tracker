@@ -154,6 +154,30 @@ describe("meeting register edits", () => {
     expect(await t.run(ctx => ctx.db.query("meeting_program_members").collect())).toHaveLength(1);
   });
 
+  it.each([true, false])("uses the reviewed dated roster only for completed meetings when switching programme (completed %s)", async completed => {
+    const { t, as, ids } = await fixture();
+    const admin = as("admin");
+    await admin.mutation(api.meetingPrograms.syncPeople, {
+      programId: ids.b, leaderIds: [ids.leaderB], memberIds: [ids.outsider],
+    });
+    const { _id: id } = await admin.mutation(api.meetings.record, {
+      ...details, program_id: ids.a, markComplete: completed, attendanceData: [{ person_id: ids.leaderA }],
+    });
+    await t.run(ctx => ctx.db.delete(ids.regular));
+    const read = () => admin.query(api.meetings.getForEdit, { id });
+    const draft = await read();
+    expect(draft.missingProfiles).toEqual({ count: 1, present: 0 });
+    await admin.mutation(api.meetings.record, {
+      ...details, id, program_id: ids.b, attendanceData: draft.attendanceData,
+      expectedRegisterVersion: draft.version, removeMissingProfiles: true,
+    });
+    const saved = await read();
+    expect(saved.meeting).toMatchObject({ program_id: ids.b, attendance_count: 1 });
+    expect(saved.missingProfiles).toBeUndefined();
+    expect(saved.expectedIds).toEqual(completed ? [] : [ids.outsider]);
+    expect(saved.attendanceData).toContainEqual({ person_id: ids.leaderA, status: "present", first_timer: false });
+  });
+
   it("prevents an old register from erasing a later check-in or its visit evidence", async () => {
     const { t, as, ids } = await fixture();
     const owner = as("owner");
