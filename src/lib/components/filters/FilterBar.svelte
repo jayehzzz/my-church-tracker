@@ -1,6 +1,6 @@
 <script>
   import { filterStore, dateRange } from "$lib/stores/filterStore";
-  import { formatDateISO } from "$lib/utils/dateUtils";
+  import { calendarDate, formatDateISO } from "$lib/utils/dateUtils";
   import PeriodSelect from "./PeriodSelect.svelte";
   import DateRangePicker from "./DateRangePicker.svelte";
 
@@ -14,8 +14,8 @@
 
   // Get current custom range from store for initial values
   const currentRange = $derived({
-    start: $filterStore.customStart ? new Date($filterStore.customStart) : null,
-    end: $filterStore.customEnd ? new Date($filterStore.customEnd) : null,
+    start: $filterStore.customStart ? calendarDate($filterStore.customStart) : null,
+    end: $filterStore.customEnd ? calendarDate($filterStore.customEnd) : null,
   });
 
   // Check if default filter is active (thisMonth)

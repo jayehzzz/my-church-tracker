@@ -1,4 +1,4 @@
-import { writable, derived, get } from 'svelte/store';
+import { writable, derived } from 'svelte/store';
 import { getDateRange } from '$lib/utils/dateUtils';
 
 // Initial state
@@ -10,6 +10,61 @@ const initialState = {
     customStart: null,
     customEnd: null
 };
+
+// Only these fields identify a period. Relative choices are evaluated by getDateRange.
+const fields = {
+    thisMonth: [], thisYear: [], thisQuarter: [], lastMonth: [], last30Days: [],
+    last3Months: [], last6Months: [], last12Months: [],
+    specificYear: ['year'],
+    specificMonth: ['year', 'month'],
+    specificQuarter: ['year', 'quarter'],
+    customRange: ['customStart', 'customEnd']
+};
+const periodKeys = [...new Set(Object.values(fields).flat())];
+
+function validDate(value) {
+    return /^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)
+        && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+}
+
+// Validate links and stored preferences alike. Never coerce a missing month to January.
+function parsePeriod(type, read) {
+    if (typeof type !== 'string' || !Object.hasOwn(fields, type)) return null;
+    const period = { type };
+    for (const key of fields[type]) {
+        const value = read(key);
+        if (key === 'year' || key === 'month') {
+            const pattern = key === 'year' ? /^[1-9]\d{3}$/ : /^(?:[0-9]|1[01])$/;
+            if (!['number', 'string'].includes(typeof value) || !pattern.test(value)) return null;
+            period[key] = Number(value);
+        } else {
+            if (typeof value !== 'string') return null;
+            if (key === 'quarter' ? !/^Q[1-4]$/.test(value) : !validDate(value)) return null;
+            period[key] = value;
+        }
+    }
+    if (type === 'customRange' && period.customStart > period.customEnd) return null;
+    return period;
+}
+
+function storedPeriod() {
+    try {
+        const stored = JSON.parse(localStorage.getItem('filterState'));
+        return parsePeriod(stored?.type, key => stored[key]);
+    } catch {
+        return null;
+    }
+}
+
+export function periodURL(current, period) {
+    const url = new URL(current);
+    url.searchParams.set('filterType', period.type);
+    for (const key of periodKeys) {
+        if (fields[period.type].includes(key)) url.searchParams.set(key, String(period[key]));
+        else url.searchParams.delete(key);
+    }
+    return url;
+}
 
 function createFilterStore() {
     const { subscribe, set, update } = writable(initialState);
@@ -121,43 +176,26 @@ function createFilterStore() {
         // Reset
         reset: () => set(initialState),
 
-        // Persistence & Initialization
-        initialize: () => {
-            if (typeof window !== 'undefined') {
-                const stored = localStorage.getItem('filterState');
-                if (stored) {
-                    try {
-                        const parsed = JSON.parse(stored);
-                        set({ ...initialState, ...parsed });
-                    } catch (e) {
-                        console.error('Failed to parse filter state', e);
-                    }
-                }
+        // No explicit period on internal navigation means keep the current selection.
+        initialize: ({ useStorage = true } = {}) => {
+            const params = new URLSearchParams(window.location.search);
+            // A partial link must not silently fall back to the saved selection.
+            if (params.has('filterType') || periodKeys.some(key => params.has(key))) {
+                const single = key => params.getAll(key).length === 1 ? params.get(key) : null;
+                const period = parsePeriod(single('filterType'), single);
+                if (!period) return false;
+                set(period);
+            } else if (useStorage) {
+                set(storedPeriod() ?? initialState);
             }
+            return true;
         },
-        syncToURL: () => {
-            if (typeof window !== 'undefined') {
-                import('$app/navigation').then(({ replaceState }) => {
-                    const state = get(filterStore);
-                    const url = new URL(window.location);
-                    url.searchParams.set('filterType', state.type);
-                    if (state.year) url.searchParams.set('year', String(state.year));
-                    // Use SvelteKit's replaceState to avoid router conflicts
-                    replaceState(url, {});
-                });
+        saveToStorage: period => {
+            try {
+                localStorage.setItem('filterState', JSON.stringify(period));
+            } catch {
+                // Storage can be blocked. The current link still works.
             }
-        },
-        saveToStorage: () => {
-            // Access current value via subscription or get()
-            // Since we are inside the store creator, we can use subscribe or just expose a method that expects the value or uses get()
-            // For simplicity, let's use the update trick or assume the caller handles logic.
-            // Better: Use `get` from svelte/store
-            import('svelte/store').then(({ get }) => {
-                const state = get({ subscribe });
-                if (typeof window !== 'undefined') {
-                    localStorage.setItem('filterState', JSON.stringify(state));
-                }
-            });
         }
     };
 }
