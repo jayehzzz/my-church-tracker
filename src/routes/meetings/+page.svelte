@@ -47,6 +47,9 @@
   let archiving = $state(false);
   let archiveError = $state('');
   let people = $state([]);
+  let addingDefaults = $state(false);
+  let defaultsMessage = $state("");
+  let defaultsFailed = $state(false);
   let loading = $state(true);
   let error = $state(null);
   const defaultAnalyticsFilters = {
@@ -85,6 +88,7 @@
   let hasLoaded = $state(false);
   const confidential = $derived($session.status === "demo" || $session.user?.canViewConfidential === true);
   const isAdmin = $derived(["owner", "admin", "demo"].includes($session.user?.role));
+  const canAddDefaults = $derived($session.status === "authenticated" && isAdmin);
 
   const filteredMeetings = $derived(() => {
     const range = $dateRange;
@@ -345,7 +349,6 @@
     loading = true;
     error = null;
     try {
-      const initialization = meetingProgramsService.initialize();
       const [programResult, meetingResult, peopleResult] = await Promise.all([
         meetingProgramsService.getAll(),
         meetingsService.getAll(),
@@ -361,23 +364,29 @@
         const sourceIds = new Set([...meetingDrilldown.history, meetingDrilldown.current].flatMap(frame => frame.choice?.sourceIds || frame.selection?.choices?.flatMap(choice => choice.sourceIds || []) || frame.rows?.map(meetingId) || [frame.id]).filter(Boolean).map(String));
         meetingDrilldownMeetings = meetings.filter(meeting => sourceIds.has(meetingId(meeting)));
       }
-      loading = false;
-
-      initialization.then(async (result) => {
-        if (result.error) return;
-        const [freshPrograms, freshMeetings] = await Promise.all([
-          meetingProgramsService.getAll(),
-          meetingsService.getAll(),
-        ]);
-        if (!freshPrograms.error && freshPrograms.data?.length) {
-          programs = freshPrograms.data;
-        }
-        if (!freshMeetings.error) meetings = freshMeetings.data || [];
-      });
     } catch (loadError) {
       error = loadError.message || "Could not load meetings and attendance.";
     } finally {
       loading = false;
+    }
+  }
+
+  async function addMissingDefaults() {
+    if (!canAddDefaults || addingDefaults) return;
+    addingDefaults = true;
+    defaultsMessage = "";
+    defaultsFailed = false;
+    try {
+      const { data, error } = await meetingProgramsService.addMissingDefaults();
+      if (error) throw error;
+      defaultsMessage = data.created
+        ? `Added ${data.created} default programme${data.created === 1 ? "" : "s"}.`
+        : "No default programmes were missing.";
+      if (data.created) await loadPage();
+    } catch {
+      defaultsFailed = true;
+    } finally {
+      addingDefaults = false;
     }
   }
 
@@ -641,12 +650,16 @@
       />
       <div class="flex flex-wrap gap-2">
         {#if isAdmin}<Button variant="secondary" onclick={openOneOffMeeting}>One-off event</Button>{/if}
-        <Button onclick={() => openNewMeeting()}>
-          <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
-          </svg>
-          Record attendance
-        </Button>
+        {#if canAddDefaults && !loading && !error && programs.length === 0}
+          <Button onclick={() => activeTab = "setup"}>Set up programmes</Button>
+        {:else}
+          <Button onclick={() => openNewMeeting()}>
+            <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+            </svg>
+            Record attendance
+          </Button>
+        {/if}
       </div>
     </div>
 
@@ -987,6 +1000,20 @@
           <Button onclick={() => openNewProgram()}>+ Add programme</Button>{/if}
         </div>
       </div>
+
+      {#if canAddDefaults}
+        <div class="mb-5 flex flex-wrap items-center gap-3 text-sm text-muted-foreground">
+          <Button variant="secondary" size="sm" loading={addingDefaults} onclick={addMissingDefaults}>
+            Add missing default programmes
+          </Button>
+          <span>Existing programmes stay as they are. Archived templates stay archived.</span>
+          {#if defaultsFailed}
+            <span class="text-destructive" role="alert">Could not add default programmes. Try again.</span>
+          {:else if defaultsMessage}
+            <span role="status">{defaultsMessage}</span>
+          {/if}
+        </div>
+      {/if}
 
       <div class="grid grid-cols-1 gap-4 lg:grid-cols-2 xl:grid-cols-3">
         {#each programs as program}
