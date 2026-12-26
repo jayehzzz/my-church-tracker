@@ -1,5 +1,18 @@
 import { test, expect } from "@playwright/test";
 
+test("existing demo meetings show the saved attendance and details without allowing a save", async ({ page }) => {
+  await page.goto("http://127.0.0.1:5196/meetings");
+  await page.getByRole("button", { name: /^Attendance(?:\s+\d+)?$/ }).first().click();
+  const row = page.locator("article").filter({ has: page.getByRole("button", { name: "Edit attendance" }) }).first();
+  const total = await row.locator("p.text-2xl").innerText();
+  await row.getByRole("button", { name: "Edit attendance" }).click();
+  const form = page.getByRole("dialog", { name: "Edit meeting attendance" });
+  await expect(form.getByText(total + " total attendance", { exact: true })).toBeVisible();
+  await expect(form.getByRole("button", { name: "Save attendance" })).toBeDisabled();
+  await form.getByRole("button", { name: /Meeting details/ }).click();
+  await expect(form.getByLabel("Meeting date")).toHaveValue(/^\d{4}-\d{2}-\d{2}$/);
+});
+
 test("the one-command demo uses sample people despite conflicting connection settings", async ({ page }) => {
   const origin = "http://127.0.0.1:5196";
   const external = [];

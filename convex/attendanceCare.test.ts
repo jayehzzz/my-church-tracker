@@ -261,7 +261,8 @@ describe("authoritative attendance transactions", () => {
         expect(await t.run(ctx => ctx.db.get(c!._id))).toMatchObject({ resolution: "attended", meeting_id: m._id });
         await owner.mutation(api.meetings.update, { id: m._id, meeting_date: "2026-07-20" });
         expect(await t.run(ctx => ctx.db.get(ids.person))).toMatchObject({ first_visit_date: "2026-07-20" });
-        await owner.mutation(api.meetings.syncAttendance, { meetingId: m._id, attendanceData: [{person_id: ids.person, first_timer: true, status: "absent"}], unnamedGuestsCount: 3, markComplete: true });
+        const edit = await owner.query(api.meetings.getForEdit, { id: m._id });
+        await owner.mutation(api.meetings.syncAttendance, { meetingId: m._id, expectedRegisterVersion: edit.version, attendanceData: [{person_id: ids.person, first_timer: true, status: "absent"}], unnamedGuestsCount: 3, markComplete: true });
         expect((await t.run(ctx => ctx.db.get(ids.person)))?.first_visit_date).toBeUndefined();
         expect((await t.run(ctx => ctx.db.get(m._id)))?.attendance_count).toBe(3);
         await expect(owner.mutation(api.meetings.record, { meeting_date: "2026-08-03", meeting_type: "bacenta", unnamed_guests_count: -1, markComplete: true, attendanceData: [] })).rejects.toThrow();

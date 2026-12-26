@@ -1,4 +1,5 @@
 <script>
+  import { tick } from "svelte";
   import { Modal, Button, Input, SearchableSelect, Badge } from "$lib/components/ui";
   import * as meetingsService from "$lib/services/meetingsService";
   import * as peopleService from "$lib/services/peopleService";
@@ -49,6 +50,7 @@
   let selectedPersonIds = $state(new Set());
   let expectedIds = $state(new Set());
   let excusedIds = $state(new Set());
+  let hasDatedRoster = $state(false);
   let confirmedAbsences = $state(false);
   let firstTimerIds = $state(new Set());
   let attendeeFilter = $state("roster");
@@ -56,7 +58,17 @@
   let markComplete = $state(true);
   let saving = $state(false);
   let requestId = $state(crypto.randomUUID());
-  let loadingAttendance = $state(false);
+  const editingId = $derived(meeting?.id || meeting?._id);
+  let editVersion = $state(null);
+  let readOnly = $state(false);
+  let missingProfiles = $state(null);
+  let removeMissingProfiles = $state(false);
+  let editLoadError = $state("");
+  let registerPeople = $state([]);
+  let loadRequest = 0;
+  let saveAlert = $state();
+  const editPending = $derived(Boolean(meeting && !editVersion && !readOnly));
+  const saveBlocked = $derived(editPending || readOnly || quickAddSaving || Boolean(missingProfiles && !removeMissingProfiles));
   let errors = $state({});
   let showQuickAdd = $state(false);
   let quickAddData = $state({ first_name: "", last_name: "", phone: "" });
@@ -76,8 +88,13 @@
   const selectedTotal = $derived(
     selectedPersonIds.size + Math.max(0, Number(formData.unnamed_guests_count) || 0),
   );
+  const directory = $derived.by(() => {
+    const byId = new Map(people.map(person => [person.id, person]));
+    for (const person of registerPeople) byId.set(person.id, person);
+    return [...byId.values()];
+  });
   const filteredPeople = $derived(() => {
-    let result = people.filter((person) => person.member_status !== "archived");
+    let result = directory.filter((person) => person.member_status !== "archived");
     if (attendeeFilter === "roster" && rosterIds.size > 0) {
       result = result.filter((person) => rosterIds.has(String(person.id)));
     } else if (attendeeFilter === "members") {
@@ -113,107 +130,112 @@
   $effect(() => {
     if (!isOpen) {
       initialisedFor = null;
+      loadRequest++;
       return;
     }
-    const key = `${meeting?.id || "new"}:${initialProgramId || ""}:${initialOneOff}:${programs.length}`;
+    const key = meeting ? `edit:${editingId}` : `new:${initialProgramId || ""}:${initialOneOff}:${programs.length}`;
     if (initialisedFor === key) return;
     initialisedFor = key;
+    loadRequest++;
     requestId = crypto.randomUUID();
-    initialiseForm();
+    editVersion = null;
+    readOnly = false;
+    editLoadError = "";
+    errors = {};
+    if (meeting) void loadEdit(editingId);
+    else initialiseForm();
   });
 
   function defaultProgram() {
-    return (
-      programs.find((program) => String(program.id) === String(initialProgramId)) ||
-      programs.find((program) => String(program.id) === String(meeting?.program_id)) ||
-      programs.find((program) => program.meeting_type === meeting?.meeting_type) ||
-      programs[0]
-    );
+    return programs.find(program => program.id === initialProgramId) || programs[0];
   }
 
-  function initialiseForm() {
-    recordingMode = meeting
-      ? meeting.program_id
-        ? "programme"
-        : "one_off"
-      : initialOneOff
-        ? "one_off"
-        : "programme";
-    const program = recordingMode === "programme" ? defaultProgram() : null;
-    const today = new Date().toISOString().split("T")[0];
+  function initialiseForm(snapshot = null) {
+    const saved = snapshot?.meeting;
+    const rows = snapshot?.attendanceData ?? [];
+    recordingMode = (saved ? !saved.program_id : initialOneOff) ? "one_off" : "programme";
+    const program = !saved && recordingMode === "programme" ? defaultProgram() : null;
     formData = {
-      program_id:
-        recordingMode === "programme"
-          ? meeting?.program_id || program?.id || ""
-          : "",
-      title: meeting?.title || "",
-      meeting_type: meeting?.meeting_type || "evangelistic_event",
-      meeting_date: meeting?.meeting_date || today,
-      start_time: meeting?.start_time || program?.default_start_time || "",
-      end_time: meeting?.end_time || program?.default_end_time || "",
-      format: meeting?.format || program?.default_format || "in_person",
-      location: meeting?.location || program?.default_location || "",
-      online_url: meeting?.online_url || program?.online_url || "",
-      unnamed_guests_count: meeting?.unnamed_guests_count || 0,
-      notes: meeting?.notes || "",
+      program_id: saved?.program_id || program?.id || "",
+      title: saved?.title || "",
+      meeting_type: saved?.meeting_type || program?.meeting_type || "evangelistic_event",
+      meeting_date: saved?.meeting_date || new Date().toISOString().split("T")[0],
+      start_time: saved?.start_time || program?.default_start_time || "",
+      end_time: saved?.end_time || program?.default_end_time || "",
+      format: saved?.format || program?.default_format || "in_person",
+      location: saved?.location || program?.default_location || "",
+      online_url: saved?.online_url || program?.online_url || "",
+      unnamed_guests_count: saved?.unnamed_guests_count || 0,
+      notes: saved?.notes || "",
     };
-    selectedPersonIds = new Set(
-      (meeting?.attendee_ids || meeting?.attendees || []).map((record) =>
-        typeof record === "string" ? record : record.person_id,
-      ),
-    );
-    expectedIds = new Set((program?.member_ids || []).map(String));
-    excusedIds = new Set();
-    confirmedAbsences = false;
-    firstTimerIds = new Set();
-    activeTab = meeting ? "attendance" : "details";
-    attendeeFilter =
-      recordingMode === "programme" && (program?.member_ids || []).length
-        ? "roster"
-        : "members";
-    markComplete = meeting?.status !== "attendance_needed";
-    if (!meeting) markComplete = true;
+    registerPeople = snapshot?.people ?? [];
+    readOnly = snapshot?.readOnly === true;
+    missingProfiles = snapshot?.missingProfiles ?? null;
+    removeMissingProfiles = false;
+    expectedIds = new Set(snapshot?.expectedIds ?? program?.member_ids ?? []);
+    selectedPersonIds = new Set(rows.filter(row => row.status === "present").map(row => row.person_id));
+    excusedIds = new Set(rows.filter(row => row.status === "excused").map(row => row.person_id));
+    firstTimerIds = new Set(rows.filter(row => row.first_timer).map(row => row.person_id));
+    hasDatedRoster = Boolean(saved?.attendance_completed_at);
+    confirmedAbsences = hasDatedRoster;
+    activeTab = saved ? "attendance" : "details";
+    attendeeFilter = expectedIds.size ? "roster" : saved ? "all" : "members";
+    markComplete = saved?.status !== "attendance_needed";
     searchQuery = "";
     errors = {};
     showQuickAdd = false;
     quickAddData = { first_name: "", last_name: "", phone: "" };
-    initialFormSnapshot = JSON.stringify({ formData, recordingMode, markComplete });
-    if (meeting?.id) loadAttendance(meeting.id);
+    initialFormSnapshot = draftContents();
+    editVersion = snapshot?.version ?? null;
+  }
+
+  function draftContents() {
+    return JSON.stringify([formData, recordingMode, markComplete,
+      [...selectedPersonIds].sort(), [...excusedIds].sort(), [...firstTimerIds].sort()]);
   }
 
   function handleCancel() {
-    const snapshot = JSON.stringify({ formData, recordingMode, markComplete });
-    if (snapshot !== initialFormSnapshot && !window.confirm("Discard unsaved meeting changes?")) return;
+    if (!editPending && draftContents() !== initialFormSnapshot &&
+      !window.confirm("Discard unsaved meeting changes?")) return;
     isOpen = false;
   }
 
-  async function loadAttendance(meetingId) {
-    loadingAttendance = true;
+  function completeRegister(data, id) {
+    if (!id || data?.meeting?._id !== id || !data.meeting.meeting_date || !data.meeting.meeting_type ||
+      (data.readOnly !== true && (typeof data.version !== "string" || !data.version.trim())) ||
+      !Array.isArray(data.attendanceData) || !Array.isArray(data.expectedIds) || !Array.isArray(data.people)) return false;
+    const ids = new Set(data.people.map(person => person?.id).filter(Boolean));
+    return ids.size === data.people.length && data.expectedIds.every(personId => ids.has(personId)) &&
+      data.attendanceData.every(row => ids.has(row?.person_id) && ["present", "absent", "excused"].includes(row.status));
+  }
+
+  // Never mix the list's older meeting details with a newer attendance list.
+  // A late response must not replace a draft in a different or reopened form.
+  async function loadEdit(id) {
+    const request = ++loadRequest;
+    editLoadError = "";
+    const failure = "Could not load the saved meeting and its register. Retry before editing.";
+    let result;
     try {
-      const result = await meetingsService.getAttendees(meetingId);
-      if (result.data) {
-        if (meeting?.attendance_completed_at) expectedIds = new Set(result.data.filter(record => record.expected_regular).map(record => String(record.person_id)));
-        excusedIds = new Set(result.data.filter(record => record.status === "excused").map(record => String(record.person_id)));
-        confirmedAbsences = true;
-        selectedPersonIds = new Set(
-          result.data
-            .filter((record) => !record.status || record.status === "present")
-            .map((record) => record.person_id),
-        );
-        firstTimerIds = new Set(
-          result.data
-            .filter((record) => record.first_timer)
-            .map((record) => record.person_id),
-        );
-      }
-    } finally {
-      loadingAttendance = false;
+      if (id) result = await meetingsService.getForEdit(id);
+    } catch {
+      if (request === loadRequest) editLoadError = failure;
+      return;
     }
+    if (request !== loadRequest) return;
+    const { data, error } = result ?? {};
+    if (error || !completeRegister(data, id)) {
+      editLoadError = typeof error?.data === "string" && /administrator|meeting unavailable/i.test(error.data)
+        ? error.data : failure;
+      return;
+    }
+    initialiseForm(data);
   }
 
   function handleProgramChange(programId) {
     const program = programs.find((item) => String(item.id) === String(programId));
     formData.program_id = programId;
+    if (hasDatedRoster) return;
     expectedIds = new Set((program?.member_ids || []).map(String));
     excusedIds = new Set();
     confirmedAbsences = false;
@@ -287,7 +309,7 @@
   function hasPriorProgrammeAttendance(personId) {
     if (recordingMode !== "programme" || !formData.program_id) return false;
     return meetings.some((item) => {
-      if (String(item.id) === String(meeting?.id)) return false;
+      if (String(item.id) === String(editingId)) return false;
       if (String(item.program_id) !== String(formData.program_id)) return false;
       if (!item.meeting_date || item.meeting_date >= formData.meeting_date) {
         return false;
@@ -320,6 +342,7 @@
   }
 
   function clearAttendance() {
+    confirmedAbsences = false;
     selectedPersonIds = new Set();
     firstTimerIds = new Set();
   }
@@ -376,7 +399,7 @@
   }
 
   async function handleSubmit() {
-    if (saving) return;
+    if (saving || saveBlocked) return;
     if (!validate()) {
       activeTab = "details";
       return;
@@ -396,7 +419,7 @@
           recordingMode === "one_off" ? formData.title.trim() : undefined,
         meeting_type:
           recordingMode === "programme"
-            ? program?.meeting_type || "other"
+            ? program?.meeting_type || formData.meeting_type
             : formData.meeting_type,
         meeting_date: formData.meeting_date,
         start_time: formData.start_time || null,
@@ -422,7 +445,9 @@
         first_timer: false,
       })) : []);
       const result = await meetingsService.record({
-        ...payload, id: meeting?.id || meeting?._id, request_id: requestId,
+        ...payload, request_id: requestId,
+        ...(meeting ? { id: editingId, expectedRegisterVersion: editVersion } : {}),
+        ...(removeMissingProfiles ? { removeMissingProfiles: true } : {}),
         attendanceData, markComplete,
       });
       if (result.error) throw result.error;
@@ -430,7 +455,9 @@
       requestId = crypto.randomUUID();
       isOpen = false;
     } catch (error) {
-      errors = { submit: error.message || "Could not save attendance" };
+      errors = { submit: (typeof error?.data === "string" ? error.data : error?.message) || "Could not save attendance" };
+      await tick();
+      saveAlert?.focus();
     } finally {
       saving = false;
     }
@@ -452,8 +479,29 @@
       handleSubmit();
     }}
   >
+    {#if editPending}
+      {#if editLoadError}
+        <div role="alert" class="space-y-3 text-sm text-destructive">
+          <p>{editLoadError}</p>
+          <Button variant="secondary" size="sm" onclick={() => loadEdit(editingId)}>Retry loading register</Button>
+        </div>
+      {:else}
+        <p role="status" class="p-4 text-sm text-muted-foreground">Loading meeting and attendance…</p>
+      {/if}
+    {:else}
+    {#if readOnly}
+      <p role="status">Demo meetings are read-only. You can inspect the details and attendance.</p>
+    {:else if missingProfiles}
+      <div class="space-y-2 rounded-lg border border-warning/40 p-3 text-sm">
+        <p>{missingProfiles.count} missing {missingProfiles.count === 1 ? "profile" : "profiles"}, {missingProfiles.present} marked present. The totals below exclude these entries. Select any replacement attendees before saving.</p>
+        <label class="flex items-start gap-2">
+          <input type="checkbox" bind:checked={removeMissingProfiles} />
+          Remove the missing entries from this meeting only when I save. Keep the programme roster unchanged.
+        </label>
+      </div>
+    {/if}
     {#if errors.submit}
-      <div class="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
+      <div role="alert" tabindex="-1" bind:this={saveAlert} class="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">
         {errors.submit}
       </div>
     {/if}
@@ -616,7 +664,11 @@
 
         {#if recordingMode === "programme" && rosterIds.size > 0 && attendeeFilter === "roster"}
           <p class="rounded-lg bg-secondary/30 px-3 py-2 text-xs text-muted-foreground">
-            These are the regular people expected for {selectedProgram()?.name}. They are preloaded here each time; only people you mark are counted as present.
+            {#if hasDatedRoster}
+              Changing the programme keeps the people expected on the meeting date and their absence marks.
+            {:else}
+              These are the regular people expected for {selectedProgram()?.name}. They are preloaded here each time. Only people you mark are counted as present.
+            {/if}
           </p>
         {/if}
 
@@ -634,6 +686,7 @@
             type="button"
             class="rounded-lg bg-secondary px-3 py-1.5 font-medium text-foreground hover:bg-secondary/80"
             onclick={() => (showQuickAdd = !showQuickAdd)}
+            disabled={readOnly}
           >
             + Add a new attendee
           </button>
@@ -658,9 +711,7 @@
         {/if}
 
         <div class="max-h-72 space-y-2 overflow-y-auto rounded-xl border border-border p-2">
-          {#if loadingAttendance}
-            <div class="p-8 text-center text-sm text-muted-foreground">Loading attendance…</div>
-          {:else if filteredPeople().length === 0}
+          {#if filteredPeople().length === 0}
             <div class="p-8 text-center text-sm text-muted-foreground">No people match this filter.</div>
           {:else}
             {#each filteredPeople() as person}
@@ -752,9 +803,10 @@
       </div>
     {/if}
 
+    {/if}
     <div class="flex justify-end gap-3 border-t border-border pt-4">
-      <Button variant="secondary" onclick={handleCancel} disabled={saving}>Cancel</Button>
-      <Button type="submit" loading={saving}>
+      <Button variant="secondary" onclick={handleCancel} disabled={saving || quickAddSaving}>Cancel</Button>
+      <Button type="submit" loading={saving} disabled={saveBlocked}>
         {markComplete ? "Save attendance" : "Save for later"}
       </Button>
     </div>
