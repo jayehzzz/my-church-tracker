@@ -532,6 +532,7 @@ export default defineSchema({
         notes: v.optional(v.string()),           // Free text context
         created_at: v.string(),
     }).index("by_contact", ["contact_id"])
+      .index("by_source_task", ["source_task_id"])
       .index("by_leader", ["leader_id"])
       .index("by_date", ["follow_up_date"])
       .index("by_promised_date", ["promised_date"]),

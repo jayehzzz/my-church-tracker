@@ -618,6 +618,9 @@ export const getDashboard = queryFor("crm:getDashboard")({
             && (!args.leaderId || task.assigned_leader_id === args.leaderId),
         );
         const priorityRank: Record<TaskPriority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+        // A visit can set priority from its confidential outcome. Keep queue order neutral too.
+        const rank = (task: Doc<"follow_up_tasks">) =>
+            priorityRank[task.source_visitation_id && !user.can_view_confidential ? "normal" : task.priority];
         const enrichedTasks = scopedTasks
             .map((task) => ({
                 ...task,
@@ -630,7 +633,7 @@ export const getDashboard = queryFor("crm:getDashboard")({
             }))
             .sort((a, b) =>
                 a.due_date.localeCompare(b.due_date)
-                || priorityRank[a.priority] - priorityRank[b.priority],
+                || rank(a) - rank(b),
             );
         const openTaskByPerson = new Map(
             enrichedTasks
@@ -1223,6 +1226,14 @@ export const updateMissedSundayReason = mutationFor("crm:updateMissedSundayReaso
     },
 });
 
+function profileTask(task: Doc<"follow_up_tasks">, canViewCare: boolean) {
+    if (canViewCare) return task;
+    const { _id, person_id, assigned_leader_id, task_type, status, due_date, created_at, completed_at,
+        outcome, priority, source_visitation_id } = task;
+    return { _id, person_id, assigned_leader_id, task_type, status, due_date, created_at, completed_at,
+        outcome, priority, source_visitation_id };
+}
+
 export const getContactProfile = queryFor("crm:getContactProfile")({
     args: { personId: v.id("people") },
     handler: async (ctx, args) => {
@@ -1255,6 +1266,7 @@ export const getContactProfile = queryFor("crm:getContactProfile")({
                 .withIndex("by_person", (q) => q.eq("person_id", args.personId))
                 .collect(),
         ]);
+        const canViewCare = authenticatedUser(ctx).can_view_confidential === true;
         const leaderIds = new Set<Id<"people">>();
         assignments.forEach((item) => leaderIds.add(item.assigned_leader_id));
         tasks.forEach((item) => leaderIds.add(item.assigned_leader_id));
@@ -1292,7 +1304,7 @@ export const getContactProfile = queryFor("crm:getContactProfile")({
             } : null,
             tasks: tasks
                 .map((task) => ({
-                    ...task,
+                    ...profileTask(task, canViewCare),
                     assigned_leader: leaderById.get(task.assigned_leader_id) ?? null,
                 }))
                 .sort((a, b) => b.created_at.localeCompare(a.created_at)),
