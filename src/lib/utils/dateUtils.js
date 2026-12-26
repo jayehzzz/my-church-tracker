@@ -42,6 +42,11 @@ export function formatDateISO(date) {
   return `${year}-${month}-${day}`;
 }
 
+// Bare ISO dates parse at UTC midnight, which can display as yesterday locally.
+export function calendarDate(value) {
+  return new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T12:00:00` : value);
+}
+
 /**
  * Format date range for display
  * @param {string} startDate - Start date ISO string
@@ -49,8 +54,8 @@ export function formatDateISO(date) {
  * @returns {string} Formatted date range string
  */
 export function formatDateRange(startDate, endDate) {
-  const start = new Date(startDate);
-  const end = new Date(endDate);
+  const start = calendarDate(startDate);
+  const end = calendarDate(endDate);
 
   const startStr = `${MONTH_NAMES_SHORT[start.getMonth()]} ${start.getDate()}`;
   const endStr = `${MONTH_NAMES_SHORT[end.getMonth()]} ${end.getDate()}, ${end.getFullYear()}`;
@@ -226,8 +231,8 @@ export function getDateRange(filter) {
     }
 
     case 'customRange': {
-      startDate = new Date(filter.customStart);
-      endDate = new Date(filter.customEnd);
+      startDate = calendarDate(filter.customStart);
+      endDate = calendarDate(filter.customEnd);
       label = formatDateRange(filter.customStart, filter.customEnd);
       break;
     }

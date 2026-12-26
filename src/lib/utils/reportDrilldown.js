@@ -1,5 +1,5 @@
 import { completeMonthlySeries, roundedAverage } from './comparisonMetrics.js';
-import { buildPeopleJourneySummary, hasJoinedChurch, hasOpenCareFollowUp, hasOutreachSalvation, isCompletedService, isHeldMeeting, isPrayerMeeting, isSuccessfulCare, isWithinReportingRange, meetingAttendance } from './reportingMetrics.js';
+import { buildPeopleJourneySummary, hasJoinedChurch, hasOpenCareFollowUp, hasOutreachSalvation, isCompletedService, isHeldMeeting, isPrayerMeeting, isSuccessfulCare, isWithinReportingRange, meetingAttendance, roundedHours } from './reportingMetrics.js';
 
 const id = row => String(row?.id ?? row?._id ?? '');
 const name = row => row?.full_name || [row?.first_name, row?.last_name].filter(Boolean).join(' ') || 'Name unavailable';
@@ -18,7 +18,8 @@ export function reportMetricGroups({ people = [], contacts = [], services = [], 
   const held = within(meetings, 'meeting_date', effectiveRange).filter(row => isHeldMeeting(row, now));
   const care = within(visitations, 'visit_date', effectiveRange);
   const make = (domain, key, label, rows, dateField, contribution = () => 1, averageType = null, note = '', scopeRows = rows) => {
-    const total = key === 'prayerHours' ? rows.reduce((sum, row) => sum + number(row.duration_minutes), 0) / 60 : rows.reduce((sum, row) => sum + contribution(row), 0);
+    const minutes = key === 'prayerHours' ? rows.reduce((sum, row) => sum + number(row.duration_minutes), 0) : null;
+    const total = minutes === null ? rows.reduce((sum, row) => sum + contribution(row), 0) : minutes / 60;
     // With an open start, use the first date in the full domain cohort, like reportingMonths.
     const monthRows = averageType === 'month' ? completeMonthlySeries([], { ...effectiveRange, startDate: range.startDate || scopeRows.map(row => row[dateField]).filter(Boolean).sort()[0], endDate: range.endDate || scopeRows.map(row => row[dateField]).filter(Boolean).sort().at(-1) }, [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-')) : [];
     const denominator = averageType === 'month' ? monthRows.length : averageType === 'gathering' ? rows.length : undefined;
@@ -27,7 +28,7 @@ export function reportMetricGroups({ people = [], contacts = [], services = [], 
       periodLabel: domain === 'people' ? 'Current people snapshot' : undefined, note,
       months: monthRows.map(month => ({ key: `${month.year}-${String(month.month).padStart(2, '0')}`, total: rows.filter(row => String(row[dateField] || '').startsWith(`${month.year}-${String(month.month).padStart(2, '0')}`)).reduce((sum, row) => sum + contribution(row), 0) })) };
     metric.average = roundedAverage(total, denominator);
-    metric.displayTotal = key === 'prayerHours' ? Math.round(total * 10) / 10 : total;
+    metric.displayTotal = minutes === null ? total : roundedHours(minutes);
     metric.sourceIds = rows.map(id).filter(Boolean);
     return metric;
   };
@@ -73,7 +74,7 @@ export function reportDisplayRow(metric, row) {
   const domain = metric.domain;
   return { id: id(row), title: domain === 'people' || domain === 'evangelism' ? name(row) : domain === 'services' ? row.sermon_topic || row.title || 'Service' : domain === 'meetings' ? row.program?.name || row.title || row.meeting_type || 'Meeting' : `Care for ${row.person_visited_name || 'person'}`,
     date: metric.dateField ? row[metric.dateField] : null,
-    contribution: metric.key === 'prayerHours' ? `${(number(row.duration_minutes) / 60).toFixed(1)} hours (${number(row.duration_minutes)} minutes)` : metric.contribution(row),
+    contribution: metric.key === 'prayerHours' ? `${roundedHours(number(row.duration_minutes)).toFixed(1)} hours (${number(row.duration_minutes)} minutes)` : metric.contribution(row),
     note: domain === 'services' && metric.key === 'attendance' ? 'Stored attendance total' : domain === 'meetings' && metric.key === 'prayerHours' ? `${number(row.duration_minutes)} minutes` : undefined,
     personId: domain === 'people' ? id(row) : domain === 'evangelism' ? row.person_id : domain === 'visitation' ? row.person_id : null };
 }

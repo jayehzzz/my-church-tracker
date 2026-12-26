@@ -1,7 +1,8 @@
+import { sundayReliability } from "../src/lib/utils/sundayReliability.js";
 import { isCompletedService } from "../src/lib/utils/reportingMetrics.js";
 import { sundayConfirmationRows, latestSundayCommitments, sundayResponseVersion } from "../src/lib/services/sundayConfirmationLogic.js";
 import { candidates, selectGathering, setActualAttendance, reconcilePerson, present } from "./lib/attendanceWorkflow";
-import { canDiscoverOutreach, cancelPendingOutreach, requireFollowUpAllowed, isDelegatedFollowUpTask } from "./lib/contactPolicy";
+import { availableTasks, canDiscoverOutreach, canOfferTask, cancelPendingOutreach, requireFollowUpAllowed, isDelegatedFollowUpTask } from "./lib/contactPolicy";
 import { authenticatedUser, managesAttendance, isAdmin, forbidden } from "./lib/security";
 import { expectedGuestsForSunday } from "./lib/guestInvitations";
 import { extendGuestForecast } from "../src/lib/services/expectedGuestLogic.js";
@@ -87,34 +88,6 @@ function isEvangelismContact(person: Doc<"people">) {
             !["member", "leader", "archived"].includes(person.member_status)
             && (person.entry_point === "evangelism" || Boolean(person.contact_date))
         );
-}
-
-function sundayReliability(commitments: Doc<"gathering_commitments">[]) {
-    const byDate = new Map<string, Doc<"gathering_commitments">>();
-    const resolutionRank: Record<string, number> = { pending: 0, cancelled: 1, no_show: 2, attended: 3 };
-    for (const commitment of commitments) {
-        if (commitment.entered_in_error || commitment.gathering_type !== "sunday_service" || commitment.response !== "yes") continue;
-        const current = byDate.get(commitment.gathering_date);
-        if (!current || (resolutionRank[commitment.resolution] ?? 0) > (resolutionRank[current.resolution] ?? 0)) {
-            byDate.set(commitment.gathering_date, commitment);
-        }
-    }
-    const rows = [...byDate.values()];
-    const attended = rows.filter((commitment) => commitment.resolution === "attended").length;
-    const missed = rows.filter((commitment) => commitment.resolution === "no_show").length;
-    const cancelled = rows.filter((commitment) => commitment.resolution === "cancelled").length;
-    const pending = rows.filter((commitment) => commitment.resolution === "pending").length;
-    const decided = attended + missed;
-    return {
-        expected: rows.length,
-        attended,
-        missed,
-        cancelled,
-        pending,
-        decided,
-        follow_through_rate: decided ? Math.round((attended / decided) * 100) : null,
-        repeated_misses: missed >= 2,
-    };
 }
 
 async function requirePerson(ctx: MutationCtx, personId: Id<"people">, label = "Person") {
@@ -434,13 +407,14 @@ async function synchronizeQuarterlyReengagement(ctx: MutationCtx, asOfDate = tod
         activeAssignments
             .sort((a, b) => a.assigned_at.localeCompare(b.assigned_at))
             .forEach((assignment) => ownerByPerson.set(assignment.person_id, assignment.assigned_leader_id));
+        const activeTasks = await availableTasks(ctx, openTasks, allPeople);
         const peopleWithOpenTasks = new Set(
-            openTasks.map((task) => task.person_id),
+            activeTasks.map((task) => task.person_id),
         );
 
         const createdTaskIds: Array<Id<"follow_up_tasks">> = [];
         const activeQuarterlyByLeader = new Map<Id<"people">, number>();
-        openTasks
+        activeTasks
             .filter((task) => task.automation_key === "quarterly_reengagement")
             .forEach((task) => {
                 activeQuarterlyByLeader.set(
@@ -450,7 +424,7 @@ async function synchronizeQuarterlyReengagement(ctx: MutationCtx, asOfDate = tod
             });
         let waiting = 0;
         for (const person of allPeople) {
-            if (person.contact_category === "do_not_contact" || person.member_status === "archived") continue;
+            if (person.pipeline_stage === "closed" || person.contact_category === "do_not_contact" || person.member_status === "archived") continue;
             const ownerId = ownerByPerson.get(person._id);
             if (person.is_paused === true) {
                 if (
@@ -487,7 +461,7 @@ async function synchronizeQuarterlyReengagement(ctx: MutationCtx, asOfDate = tod
                 !isEvangelismContact(person)
                 || !ownerId
                 || peopleWithOpenTasks.has(person._id)
-                || ["do_not_contact", "wrong_number", "has_church"].includes(person.contact_category ?? "")
+                || !canDiscoverOutreach(person)
                 || lastContactDate > thresholdDate
             ) {
                 continue;
@@ -573,7 +547,6 @@ export const getDashboard = queryFor("crm:getDashboard")({
         ]);
         const sundayCommitmentRows = allSundayCommitments.filter(row => row.gathering_date === serviceDate);
         const sundayCommitments = latestSundayCommitments(sundayCommitmentRows);
-        const allTasks = [...openTasks, ...completedTasks];
         const [followUpGroups, commitmentGroups] = await Promise.all([
             Promise.all(contactPeople.map((person) => ctx.db.query("follow_ups").withIndex("by_contact", (q) => q.eq("contact_id", person._id)).collect())),
             Promise.all(contactPeople.map((person) => ctx.db.query("gathering_commitments").withIndex("by_person", (q) => q.eq("person_id", person._id)).collect())),
@@ -597,6 +570,7 @@ export const getDashboard = queryFor("crm:getDashboard")({
         }
 
         const peopleById = new Map(allPeople.map((person) => [person._id, person]));
+        const allTasks = [...openTasks.filter(task => canOfferTask(task, peopleById.get(task.person_id))), ...completedTasks];
         const leaders = allPeople.filter((person) => person.member_status === "leader");
         const activeAssignments = allAssignments.filter((assignment) => assignment.status === "active");
         const ownerByPerson = new Map(
@@ -618,6 +592,9 @@ export const getDashboard = queryFor("crm:getDashboard")({
             && (!args.leaderId || task.assigned_leader_id === args.leaderId),
         );
         const priorityRank: Record<TaskPriority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+        // A visit can set priority from its confidential outcome. Keep queue order neutral too.
+        const rank = (task: Doc<"follow_up_tasks">) =>
+            priorityRank[task.source_visitation_id && !user.can_view_confidential ? "normal" : task.priority];
         const enrichedTasks = scopedTasks
             .map((task) => ({
                 ...task,
@@ -630,7 +607,7 @@ export const getDashboard = queryFor("crm:getDashboard")({
             }))
             .sort((a, b) =>
                 a.due_date.localeCompare(b.due_date)
-                || priorityRank[a.priority] - priorityRank[b.priority],
+                || rank(a) - rank(b),
             );
         const openTaskByPerson = new Map(
             enrichedTasks
@@ -889,7 +866,8 @@ export const getDashboard = queryFor("crm:getDashboard")({
             const missedPromises = sundayPromises.filter((commitment) => commitment.resolution === "no_show");
             const overdueTasks = leaderTasks.filter((task) => task.status === "open" && Boolean(task.due_date) && task.due_date < todayDate);
             const seriousPeople = assignedPeople.filter((person) => person.is_serious);
-            const withoutNextAction = assignedPeople.filter((person) => !leaderTasks.some((task) => task.status === "open" && task.person_id === person._id));
+            const withoutNextAction = assignedPeople.filter((person) => person.pipeline_stage !== "closed"
+                && !leaderTasks.some((task) => task.status === "open" && task.person_id === person._id));
             const evidencePerson = (id: Id<"people">) => {
                 const person = peopleById.get(id);
                 return person ? { person_id: id, person_name: personName(person) } : { person_id: id, person_name: "Person unavailable" };
@@ -1047,7 +1025,7 @@ export const getDashboard = queryFor("crm:getDashboard")({
             team_stats: teamStats,
             sunday_missed_history: sundayMissedHistory,
             recent_sunday_results: allSundayCommitments
-                .filter((commitment) => commitment.resolution !== "pending")
+                .filter((commitment) => !commitment.entered_in_error && commitment.resolution !== "pending")
                 .filter((commitment) => !args.leaderId || commitment.leader_id === args.leaderId)
                 .sort((a, b) => b.gathering_date.localeCompare(a.gathering_date))
                 .slice(0, 40)
@@ -1223,6 +1201,14 @@ export const updateMissedSundayReason = mutationFor("crm:updateMissedSundayReaso
     },
 });
 
+function profileTask(task: Doc<"follow_up_tasks">, canViewCare: boolean) {
+    if (canViewCare) return task;
+    const { _id, person_id, assigned_leader_id, task_type, status, due_date, created_at, completed_at,
+        outcome, priority, source_visitation_id } = task;
+    return { _id, person_id, assigned_leader_id, task_type, status, due_date, created_at, completed_at,
+        outcome, priority, source_visitation_id };
+}
+
 export const getContactProfile = queryFor("crm:getContactProfile")({
     args: { personId: v.id("people") },
     handler: async (ctx, args) => {
@@ -1255,6 +1241,7 @@ export const getContactProfile = queryFor("crm:getContactProfile")({
                 .withIndex("by_person", (q) => q.eq("person_id", args.personId))
                 .collect(),
         ]);
+        const canViewCare = authenticatedUser(ctx).can_view_confidential === true;
         const leaderIds = new Set<Id<"people">>();
         assignments.forEach((item) => leaderIds.add(item.assigned_leader_id));
         tasks.forEach((item) => leaderIds.add(item.assigned_leader_id));
@@ -1291,8 +1278,9 @@ export const getContactProfile = queryFor("crm:getContactProfile")({
                 assigned_leader: leaderById.get(activeAssignment.assigned_leader_id) ?? null,
             } : null,
             tasks: tasks
+                .filter(task => canOfferTask(task, person))
                 .map((task) => ({
-                    ...task,
+                    ...profileTask(task, canViewCare),
                     assigned_leader: leaderById.get(task.assigned_leader_id) ?? null,
                 }))
                 .sort((a, b) => b.created_at.localeCompare(a.created_at)),
@@ -1337,7 +1325,7 @@ export const getAssignmentDirectory = queryFor("crm:getAssignmentDirectory")({
         const owners = new Map(assignments.sort((a,b) => a.assigned_at.localeCompare(b.assigned_at) || a._creationTime - b._creationTime).map(row => [row.person_id, row]));
         const names = new Map(people.map(row => [row._id, personName(row)]));
         const taskCounts = new Map<Id<"people">, number>();
-        for (const task of tasks) {
+        for (const task of await availableTasks(ctx, tasks, people)) {
             if (isDelegatedFollowUpTask(task)) taskCounts.set(task.person_id, (taskCounts.get(task.person_id) ?? 0) + 1);
         }
         return people.filter(row => row.member_status !== "archived").map(row => {
@@ -1469,6 +1457,7 @@ export const completeTask = mutationFor("crm:completeTask")({
             contact_category: person.contact_category,
         };
         requireFollowUpAllowed(person);
+        if (!canOfferTask(task, person)) throw new Error("This automated follow-up is closed or no longer available.");
         const completedById = args.completedById ?? args.leaderId ?? task.assigned_leader_id;
         await requireLeader(ctx, completedById);
         const now = isoNow();
@@ -1596,7 +1585,7 @@ export const completeTask = mutationFor("crm:completeTask")({
                 .withIndex("by_person_status", (q) => q.eq("person_id", person._id).eq("status", "open"))
                 .collect();
             for (const openTask of openTasks) {
-                if (openTask._id === args.taskId) continue;
+                if (openTask._id === args.taskId || !isDelegatedFollowUpTask(openTask)) continue;
                 cancelledTaskIds.push(openTask._id);
                 await ctx.db.patch(openTask._id, {
                     status: "cancelled",

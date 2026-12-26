@@ -1,6 +1,6 @@
 import { v } from "convex/values";
 import { queryFor, mutationFor, authenticatedUser, isAdmin, forbidden } from "./lib/security";
-import { requireFollowUpAllowed } from "./lib/contactPolicy";
+import { availableTasks, requireFollowUpAllowed } from "./lib/contactPolicy";
 
 export const getForProgram = queryFor("meetingFollowUps:getForProgram")({
   args: { programId: v.id("meeting_programs") },
@@ -15,7 +15,7 @@ export const getForProgram = queryFor("meetingFollowUps:getForProgram")({
       .withIndex("by_meeting", q => q.eq("meeting_id", meeting._id)).collect()))).flat();
     const openTasks = (await Promise.all([...new Set(rows.map(row => row.person_id))].map(personId => ctx.db.query("follow_up_tasks")
       .withIndex("by_person_status", q => q.eq("person_id", personId).eq("status", "open")).collect()))).flat();
-    return { meetings: completed.map(meeting => ({ id: meeting._id, date: meeting.meeting_date })), rows, tasks, openTasks };
+    return { meetings: completed.map(meeting => ({ id: meeting._id, date: meeting.meeting_date })), rows, tasks, openTasks: await availableTasks(ctx, openTasks) };
   },
 });
 
@@ -29,7 +29,14 @@ export const setAbsenceReason = mutationFor("meetingFollowUps:setAbsenceReason")
     if (!row || !["absent", "excused"].includes(row.status || "")) forbidden();
     const reason = args.absenceReason.trim();
     if (reason.length > 500) throw new Error("Keep the attendance reason within 500 characters");
-    await ctx.db.patch(row._id, { absence_reason: reason || undefined });
+    if (row.absence_reason !== (reason || undefined)) {
+      await ctx.db.patch(row._id, { absence_reason: reason || undefined });
+      // Recording a presence clears the absence reason. Invalidate open drafts
+      // without disclosing the reason to leaders who cannot read care notes.
+      const previous = Date.parse(meeting.updated_at || meeting.created_at);
+      const changedAt = Math.max(Date.now(), (previous || 0) + 1);
+      await ctx.db.patch(meeting._id, { updated_at: new Date(changedAt).toISOString() });
+    }
     return await ctx.db.get(row._id);
   },
 });

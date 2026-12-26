@@ -239,52 +239,21 @@ endDate: '2024-06-30'
 
 ### URL Synchronization
 
-The filter state syncs to URL parameters for bookmarking and sharing:
+On Dashboard, Reports, Services, Meetings, Visitation and Evangelism, a shared link takes precedence over the recipient’s stored filter. Relative choices move with the calendar. Use an explicit period to share a historical report.
 
 ```
-/services → /services?filterType=thisYear&year=2025
-/people → /people?filterType=specificMonth&year=2024&month=6
+/services?filterType=thisYear
+/reports?filterType=specificMonth&year=2026&month=8
+/reports?filterType=customRange&customStart=2026-09-01&customEnd=2026-09-30
 ```
 
-**URL Parameters**:
-| Parameter | Description |
-|-----------|-------------|
-| `filterType` | The filter type |
-| `year` | Year value |
-| `month` | Month value (0-11) |
-| `quarter` | Quarter value (Q1-Q4) |
-| `customStart` | Custom range start |
-| `customEnd` | Custom range end |
+The last two links both select September 2026. Months use the store’s zero-based numbering. Years have four digits, quarters run from Q1 to Q4, and custom ranges include both calendar dates.
 
-**Sync to URL**:
-```javascript
-filterStore.syncToURL();
-// Updates browser URL with current filter
-```
+The root layout reads the current history entry after navigation. It subscribes to the filter only on participating pages. `periodURL` replaces the previous filter fields and retains unrelated parameters and the fragment. Back and Forward restore the period for that entry. An incomplete or invalid period pauses the page until the user chooses **Open this month**. Older links that omitted their month cannot recover that month.
 
-### Local Storage
+### Local storage
 
-The filter state is saved to localStorage for returning users:
-
-```javascript
-// Save current state
-filterStore.saveToStorage();
-
-// Load on app start
-filterStore.initialize();
-```
-
-**Storage Key**: `filterState`
-
-**Initialization Flow**:
-```
-1. App loads
-2. Check URL for filter params
-3. If URL params → use them
-4. Else check localStorage
-5. If stored state → use it
-6. Else use default (thisMonth)
-```
+On the first participating page with no explicit period, `filterStore.initialize` checks `filterState` in local storage and defaults to this month. Later visits without a period retain the current choice. If storage is unavailable, the link and the in-memory selection still work.
 
 ---
 

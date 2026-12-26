@@ -1,7 +1,7 @@
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import { ConvexError } from "convex/values";
-import { canFollowUp } from "./contactPolicy";
+import { canFollowUp, isDelegatedFollowUpTask } from "./contactPolicy";
 import { managesAttendance } from "./security";
 import { reconcileGuestInvitations } from "./guestInvitations";
 
@@ -259,11 +259,15 @@ export async function reconcilePerson(ctx: MutationCtx, personId: Id<"people">) 
         if (!!row.first_timer !== firstTimer || !!row.first_program_attendance !== firstProgram) await ctx.db.patch(row._id, { first_timer: firstTimer, first_program_attendance: firstProgram });
     }
     const latestNoShow = refreshed.filter(c => c.resolution === "no_show").map(c => c.gathering_date).sort().at(-1);
+    // Attendance can correct visit history, but only an explicit change can reopen outreach.
+    // The baseline also retains a closure overwritten by an earlier attendance save.
+    const closed = person.pipeline_stage === "closed" || baseline.pipeline_stage === "closed";
+    const allowOutreach = !closed && canFollowUp(person);
     const stage = latestNoShow && (!events.length || latestNoShow >= events.at(-1)!.date) ? "no_show" : earliest ? "showed_up" : baseline.pipeline_stage;
     const derived: any = {
         first_visit_date: earliest && (!baseline.first_visit_date || earliest.date < baseline.first_visit_date) ? earliest.date : baseline.first_visit_date,
-        pipeline_stage: canFollowUp(person) ? stage : baseline.pipeline_stage,
-        warmth_score: earliest && canFollowUp(person) ? "hot" : baseline.warmth_score,
+        pipeline_stage: closed ? "closed" : allowOutreach ? stage : baseline.pipeline_stage,
+        warmth_score: earliest && allowOutreach ? "hot" : baseline.warmth_score,
     };
     for (const field of Object.keys(derived)) baseline[`applied_${field}`] = derived[field];
     // A person collected through outreach becomes a guest as soon as their
@@ -275,13 +279,13 @@ export async function reconcilePerson(ctx: MutationCtx, personId: Id<"people">) 
     // One welcome task per person, retained when completed, cancelled on removal.
     const tasks = await ctx.db.query("follow_up_tasks").withIndex("by_person", q => q.eq("person_id", personId)).collect();
     const key = "attendance_welcome";
-    const welcome = tasks.find(t => t.automation_key === key);
+    const welcome = tasks.find(t => t.automation_key === key && isDelegatedFollowUpTask(t));
     const owner = refreshed.find(c => c.resolution === "attended")?.leader_id;
-    if (earliest && owner && canFollowUp(person) && ["contact", "guest", "visitor"].includes(person.member_status) && !welcome && !tasks.some(t => t.status === "open")) {
+    if (earliest && owner && allowOutreach && ["contact", "guest", "visitor"].includes(person.member_status) && !welcome && !tasks.some(t => t.status === "open")) {
         const due = new Date(earliest.date); due.setUTCDate(due.getUTCDate() + 2);
         await ctx.db.insert("follow_up_tasks", { person_id: personId, assigned_leader_id: owner, due_date: due.toISOString().slice(0, 10), status: "open", task_type: "follow_up", priority: "high", reason: "Welcome after attendance", automation_key: key, created_at: now(), updated_at: now() });
     } else if (welcome?.status === "open") {
-        if (!earliest || !canFollowUp(person)) await ctx.db.patch(welcome._id, { status: "cancelled", outcome: "attendance_removed_or_contact_paused", updated_at: now() });
+        if (!earliest || !allowOutreach) await ctx.db.patch(welcome._id, { status: "cancelled", outcome: closed ? "contact_closed" : "attendance_removed_or_contact_paused", updated_at: now() });
         else {
             const due = new Date(earliest.date); due.setUTCDate(due.getUTCDate() + 2);
             await ctx.db.patch(welcome._id, { due_date: due.toISOString().slice(0, 10), updated_at: now() });
@@ -371,13 +375,22 @@ export async function syncServiceAttendance(ctx: MutationCtx, serviceId: Id<"ser
     const existing = preparedRows ?? await prepareServiceCounts(ctx, serviceId);
     if (existing.some(row => row.service_id !== serviceId)) throw new Error("Attendance belongs to another service");
     const incoming = new Map(data.map(r => [r.person_id, r]));
+    // A merge can leave the service version unchanged. Check every submitted
+    // identity, including retained rows, while still allowing removal of old ones.
+    for (const personId of incoming.keys()) {
+        const person = await ctx.db.get(personId);
+        if (!person) throw new Error("Person not found");
+        if (person.merged_into_id) {
+            const name = [person.first_name, person.last_name].filter(Boolean).join(" ");
+            throw new ConvexError(`The profile for ${name} was merged. Go back to Attendance, untick the old profile and select the current one before saving.`);
+        }
+    }
     for (const row of existing) {
         const next = incoming.get(row.person_id);
         if (next) { await ctx.db.patch(row._id, next); incoming.delete(row.person_id); }
         else await ctx.db.delete(row._id);
     }
     for (const row of incoming.values()) {
-        if (!await ctx.db.get(row.person_id)) throw new Error("Person not found");
         await ctx.db.insert("attendance", { ...row, service_id: serviceId, created_at: now() });
     }
     await reconcileServiceCounts(ctx, serviceId, explicit);

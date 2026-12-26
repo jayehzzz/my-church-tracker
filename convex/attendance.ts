@@ -3,6 +3,18 @@ import { serviceRows, syncServiceAttendance, reconcilePeople, prepareServiceCoun
 
 import { v } from "convex/values";
 
+// Lists that already load scoped people and services only need the links
+// and per-visit flags. Keep the same row policy, field redaction and ordering.
+export const getRegisterRows = queryFor("attendance:getRegisterRows")({
+    args: {},
+    handler: async (ctx) => {
+        const rows = await ctx.db.query("attendance").collect();
+        return rows.sort(
+            (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+        );
+    },
+});
+
 // Get all attendance records with person and service data
 export const getAll = queryFor("attendance:getAll")({
     args: {},

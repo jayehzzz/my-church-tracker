@@ -10,7 +10,7 @@ export async function watchServiceWorkspace({ onServices, onPeople, onAttendance
   try {
     const client = await getConvexClient();
     if (!client) throw unavailableError();
-    for (const [query, callback] of [[api.services.getAll, onServices], [api.people.getAll, onPeople], [api.attendance.getAll, onAttendance]]) {
+    for (const [query, callback] of [[api.services.getAll, onServices], [api.people.getAll, onPeople], [api.attendance.getRegisterRows, onAttendance]]) {
       stops.push(client.onUpdate(query, {}, data => callback?.((data || []).map(mapDoc)), error => onError?.(error)));
     }
     return () => stops.forEach(stop => stop());
@@ -65,6 +65,17 @@ export async function getById(id) {
   try {
     const data = await withTimeout(client.query(api.services.getById, { id }), 2500);
     return { data: mapDoc(data), error: null };
+  } catch (error) {
+    return { data: null, error };
+  }
+}
+
+export async function getForEdit(id) {
+  const client = getClient();
+  if (!client || !isConvexId(id) || isDemoMode()) return unavailable();
+  try {
+    const data = await withTimeout(client.query(api.services.getForEdit, { id }), 8000);
+    return { data, error: null };
   } catch (error) {
     return { data: null, error };
   }

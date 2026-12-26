@@ -6,11 +6,13 @@ function resolutionRank(value) {
   return { pending: 0, cancelled: 1, no_show: 2, attended: 3 }[value] ?? 0;
 }
 
-export function summarizeSundayCommitments(commitments = []) {
+// Corrections keep the original response for audit. Exclude invalid entries
+// before resolving duplicate dates so a voided yes cannot hide a valid one.
+function sundayEntries(commitments) {
   const byDate = new Map();
 
   commitments.forEach((commitment, index) => {
-    if (commitment?.gathering_type !== "sunday_service" || commitment?.response !== "yes") return;
+    if (commitment?.entered_in_error || commitment?.gathering_type !== "sunday_service" || commitment?.response !== "yes") return;
     const date = commitment.gathering_date || commitment.service_date || commitment.promised_date;
     if (!date) return;
     const resolution = ["attended", "no_show", "cancelled", "pending"].includes(commitment.resolution)
@@ -23,7 +25,20 @@ export function summarizeSundayCommitments(commitments = []) {
     }
   });
 
-  const entries = [...byDate.values()].sort((a, b) => String(b.gathering_date).localeCompare(String(a.gathering_date)));
+  return [...byDate.values()];
+}
+
+// Keep the server projection counts-only. Detail rows can contain private notes.
+export function sundayReliability(commitments = []) {
+  return countResults(sundayEntries(commitments));
+}
+
+export function summarizeSundayCommitments(commitments = []) {
+  const entries = sundayEntries(commitments).sort((a, b) => String(b.gathering_date).localeCompare(String(a.gathering_date)));
+  return { ...countResults(entries), entries };
+}
+
+function countResults(entries) {
   const attended = entries.filter((item) => item.resolution === "attended").length;
   const missed = entries.filter((item) => item.resolution === "no_show").length;
   const cancelled = entries.filter((item) => item.resolution === "cancelled").length;
@@ -39,7 +54,6 @@ export function summarizeSundayCommitments(commitments = []) {
     decided,
     follow_through_rate: decided ? Math.round((attended / decided) * 100) : null,
     repeated_misses: missed >= 2,
-    entries,
   };
 }
 

@@ -34,6 +34,10 @@ describe("follow-up corrections", () => {
     expect(again).toMatchObject({ response: "yes", resolution: "pending" });
     const error = await as("worker").mutation(api.corrections.correctCommitment, commitmentArgs(again, { enteredInError: true }));
     expect(error?.entered_in_error).toBe(true);
+    const profile = await as("owner").query(api.crm.getContactProfile, { personId: ids.person });
+    expect(profile.commitments).toMatchObject([{ entered_in_error: true }]);
+    expect(profile.sunday_reliability).toMatchObject({ expected: 0, cancelled: 0, follow_through_rate: null });
+    expect(profile.sunday_reliability).not.toHaveProperty("entries");
     expect(await as("owner").query(api.crm.getSundayCommitments, {})).toHaveLength(0);
     expect((await t.run(ctx => ctx.db.get(ids.person)))?.promises_made).toBe(0);
     expect((await t.run(ctx => ctx.db.get(ids.person)))?.pipeline_stage).not.toBe("promised");
@@ -58,6 +62,10 @@ describe("follow-up corrections", () => {
     await expect(as("worker").mutation(api.corrections.correctCommitment, commitmentArgs(attended, { response: "no" }))).rejects.toThrow(/FORBIDDEN/);
     const corrected = await as("owner").mutation(api.corrections.correctCommitment, commitmentArgs(attended, { response: "no" }));
     expect(corrected).toMatchObject({ response: "no", resolution: "attended" });
+    const results = async () => (await as("owner").query(api.crm.getDashboard, {})).recent_sunday_results;
+    expect(await results()).toMatchObject([{ _id: yes!._id, resolution: "attended" }]);
+    await as("owner").mutation(api.corrections.correctCommitment, commitmentArgs(corrected, { enteredInError: true }));
+    expect(await results()).toEqual([]);
     expect((await t.run(ctx => ctx.db.query("attendance").collect())).some(row => row.person_id === ids.person && row.service_id === service?._id)).toBe(true);
   });
 
