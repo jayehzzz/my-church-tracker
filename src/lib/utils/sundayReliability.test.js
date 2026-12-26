@@ -5,6 +5,18 @@ import {
 } from "./sundayReliability.js";
 
 describe("Sunday reliability", () => {
+  it("ignores a voided yes before choosing the strongest result for each Sunday", () => {
+    const yes = { gathering_type: "sunday_service", response: "yes" };
+    const summary = summarizeSundayCommitments([
+      { ...yes, id: "void", gathering_date: "2026-09-06", resolution: "attended", entered_in_error: true },
+      { ...yes, id: "current", gathering_date: "2026-09-06", resolution: "pending" },
+      { ...yes, id: "mistake", gathering_date: "2026-09-13", resolution: "cancelled", entered_in_error: true },
+      { ...yes, id: "real", gathering_date: "2026-09-20", resolution: "cancelled" },
+    ]);
+    expect(summary).toMatchObject({ expected: 2, attended: 0, pending: 1, cancelled: 1, follow_through_rate: null });
+    expect(summary.entries.map(row => row.id)).toEqual(["real", "current"]);
+  });
+
   it("separates attendance, no-shows, cancellations and pending yes responses", () => {
     const summary = summarizeSundayCommitments([
       { id: "a", person_id: "p1", gathering_type: "sunday_service", gathering_date: "2026-08-16", response: "yes", resolution: "attended" },
