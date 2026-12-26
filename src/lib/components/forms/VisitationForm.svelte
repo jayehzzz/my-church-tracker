@@ -15,7 +15,12 @@
   } = $props();
 
   let saving = $state(false);
-  let requestId = $state(crypto.randomUUID());
+  let requestId = $state("");
+  // Scoped to this mounted form. AuthGate remounts it on account or access changes.
+  const pending = new Map();
+  const draftKey = $derived(task ? `task:${recordId(task)}` : `visit:${initialPersonId}`);
+  let retry = $state.raw(null);
+  const detailsLocked = $derived(saving || Boolean(retry));
   let errors = $state({});
   let formData = $state({
     person_id: "",
@@ -87,8 +92,15 @@
 
   $effect(() => {
     if (!isOpen) return;
-    requestId = crypto.randomUUID();
     const existing = visitation;
+    const draft = existing ? null : pending.get(draftKey);
+    retry = draft?.retry ?? null;
+    requestId = draft?.requestId ?? crypto.randomUUID();
+    errors = {};
+    if (draft) {
+      formData = draft.formData;
+      return;
+    }
     formData = {
       person_id: existing?.person_id || task?.person_id || initialPersonId || "",
       visited_by_id: existing?.visited_by_id || task?.assigned_leader_id || initialLeaderId || "",
@@ -101,7 +113,6 @@
       follow_up_date: existing?.follow_up_date || "",
       notes: existing?.notes || "",
     };
-    errors = {};
   });
 
   function validate() {
@@ -128,12 +139,13 @@
     if (!validate()) return;
     saving = true;
     errors = {};
+    const submittedNotes = formData.notes.trim();
     try {
       const service = await import("$lib/services/visitationsService.js");
       const person = people.find((candidate) => String(recordId(candidate)) === String(formData.person_id));
       const visitor = people.find((candidate) => String(recordId(candidate)) === String(formData.visited_by_id));
       const payload = {
-        ...(mode === "create" ? { request_id: requestId } : {}),
+        ...(mode === "create" ? { request_id: requestId, retry: retry ?? undefined } : {}),
         person_id: formData.person_id,
         person_visited_name: fullName(person || selectedPerson),
         visited_by_id: formData.visited_by_id,
@@ -144,24 +156,37 @@
         outcome: formData.outcome,
         follow_up_required: formData.follow_up_required,
         follow_up_date: formData.follow_up_required ? formData.follow_up_date : undefined,
-        notes: formData.notes.trim(),
+        notes: submittedNotes,
         ...(mode === "create" && task ? { source_task_id: task._id || task.id } : {}),
       };
       const result = mode === "edit"
         ? await service.update(visitation.id || visitation._id, payload)
         : await service.create(payload);
       if (result.error) throw result.error;
+      if (mode === "create") {
+        if (result.data?.request_id !== requestId || (result.data.notes ?? "") !== submittedNotes) {
+          throw new Error("The saved visit differs from your draft. Check care history before continuing.");
+        }
+        pending.delete(draftKey);
+        retry = null;
+      }
       onsave?.(result.data);
       isOpen = false;
     } catch (error) {
-      errors.submit = error?.message || "Unable to save this care interaction";
+      if (mode === "create" && error?.name === "TimeoutError") {
+        retry ??= { notes: submittedNotes };
+        pending.set(draftKey, { requestId, retry, formData });
+      } else {
+        errors.submit = typeof error?.data === "string" ? error.data
+          : error?.message || "Unable to save this care interaction";
+      }
     } finally {
       saving = false;
     }
   }
 </script>
 
-<Modal bind:isOpen title={modalTitle} size="lg" {...restProps}>
+<Modal bind:isOpen title={modalTitle} size="lg" closable={!saving} closeOnBackdrop={!saving} {...restProps}>
   <form
     class="space-y-6"
     onsubmit={(event) => {
@@ -169,7 +194,7 @@
       handleSubmit();
     }}
   >
-    {#if errors.submit}
+    {#if errors.submit && !retry}
       <div class="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive" role="alert">
         {errors.submit}
       </div>
@@ -191,7 +216,7 @@
       placeholder="Search people…"
       error={errors.person_id}
       required
-      disabled={saving || Boolean(task)}
+      disabled={detailsLocked || Boolean(task)}
     />
 
     {#if selectedPerson}
@@ -219,7 +244,7 @@
         placeholder="Search leaders…"
         error={errors.visited_by_id}
         required
-        disabled={saving}
+        disabled={detailsLocked}
       />
       <Input
         label="Interaction date"
@@ -227,7 +252,7 @@
         bind:value={formData.visit_date}
         error={errors.visit_date}
         required
-        disabled={saving}
+        disabled={detailsLocked}
       />
     </div>
 
@@ -236,13 +261,13 @@
         label="Care method"
         options={interactionOptions}
         bind:value={formData.interaction_type}
-        disabled={saving}
+        disabled={detailsLocked}
       />
       <Select
         label="Purpose"
         options={purposeOptions}
         bind:value={formData.purpose}
-        disabled={saving}
+        disabled={detailsLocked}
       />
     </div>
 
@@ -251,7 +276,7 @@
       options={outcomeOptions}
       bind:value={formData.outcome}
       error={errors.outcome}
-      disabled={saving}
+      disabled={detailsLocked}
     />
 
     <div class="rounded-xl border border-border bg-secondary/20 p-4">
@@ -260,7 +285,7 @@
           <input
             type="checkbox"
             bind:checked={formData.follow_up_required}
-            disabled={saving || (mode === "edit" && visitation?.next_task?.status && visitation.next_task.status !== "open")}
+            disabled={detailsLocked || (mode === "edit" && visitation?.next_task?.status && visitation.next_task.status !== "open")}
             class="h-4 w-4 rounded border-border bg-input text-primary focus:ring-primary"
           />
           <span>
@@ -275,7 +300,7 @@
             bind:value={formData.follow_up_date}
             min={formData.visit_date || undefined}
             error={errors.follow_up_date}
-            disabled={saving || (mode === "edit" && visitation?.next_task?.status && visitation.next_task.status !== "open")}
+            disabled={detailsLocked || (mode === "edit" && visitation?.next_task?.status && visitation.next_task.status !== "open")}
           />
         {/if}
       </div>
@@ -303,9 +328,19 @@
   </form>
 
   {#snippet footer()}
-    <Button variant="secondary" onclick={() => (isOpen = false)} disabled={saving}>Cancel</Button>
+    {#if retry}
+      <div class="mr-auto text-sm" role="alert">
+        <p>{errors.submit || "Save timed out. Edit the notes or retry this same visit."}</p>
+        <p>This draft stays on this page only. Check care history before starting again.</p>
+        <button type="button" class="underline" disabled={saving} onclick={() => {
+          pending.delete(draftKey);
+          isOpen = false;
+        }}>Discard draft</button>
+      </div>
+    {/if}
+    <Button variant="secondary" onclick={() => (isOpen = false)} disabled={saving}>{retry ? "Keep draft" : "Cancel"}</Button>
     <Button onclick={handleSubmit} disabled={saving} loading={saving}>
-      {saving ? "Saving…" : mode === "edit" ? "Save changes" : task ? "Complete care task" : "Log care"}
+      {saving ? "Saving…" : retry ? "Retry save" : mode === "edit" ? "Save changes" : task ? "Complete care task" : "Log care"}
     </Button>
   {/snippet}
 </Modal>

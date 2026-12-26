@@ -22,7 +22,7 @@ function withTimeout(promise, timeoutMs = 3500) {
   return Promise.race([
     promise,
     new Promise((_, reject) =>
-      setTimeout(() => reject(new Error("Convex request timed out")), timeoutMs)
+      setTimeout(() => reject(new DOMException("Convex request timed out", "TimeoutError")), timeoutMs)
     )
   ]);
 }

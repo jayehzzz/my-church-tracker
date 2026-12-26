@@ -185,6 +185,39 @@ describe("authoritative attendance transactions", () => {
 });
 
 describe("care history and contact policies", () => {
+    it("reconciles edited notes after a late create without duplicating care, history or tasks", async () => {
+        const { t, owner, ids, care } = await fixture();
+        const source = await owner.mutation(api.crm.createTask, { personId: ids.person, assignedLeaderId: ids.leader, dueDate: "2026-08-02", taskType: "member_care" });
+        const initial = { request_id: "late", source_task_id: source!._id, notes: "Original" };
+        const visit = await care(initial);
+        const retry = { ...initial, retry: { notes: initial.notes }, notes: "Edited" };
+        expect(await care(retry)).toMatchObject({ _id: visit!._id, notes: "Edited" });
+        expect(await care(retry)).toMatchObject({ _id: visit!._id, notes: "Edited" });
+        expect(await care(initial)).toMatchObject({ _id: visit!._id, notes: "Edited" });
+        expect(await t.run(ctx => ctx.db.query("visitations").collect())).toHaveLength(1);
+        expect(await t.run(ctx => ctx.db.query("follow_ups").collect())).toMatchObject([{ notes: "Edited" }]);
+        expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toHaveLength(2);
+        expect(await t.run(ctx => ctx.db.get(source!._id))).toMatchObject({ status: "completed", notes: "Edited" });
+        await expect(care({ ...retry, request_id: "other" })).rejects.toThrow(/history/i);
+    });
+    it("keeps the new notes when a retry arrives before the first request and supports clearing notes", async () => {
+        const { t, care } = await fixture();
+        await care({ request_id: "first", notes: "New", retry: { notes: "Original" } });
+        expect(await care({ request_id: "first", notes: "Original" })).toMatchObject({ notes: "New" });
+        await care({ request_id: "clear", notes: "Old" });
+        const cleared = await care({ request_id: "clear", retry: { notes: "Old" } });
+        expect(cleared?.notes ?? "").toBe("");
+        expect(await t.run(ctx => ctx.db.query("visitations").collect())).toHaveLength(2);
+    });
+    it("does not replace a subsequent correction or apply a retry to a different visit", async () => {
+        const { t, owner, care } = await fixture();
+        const visit = await care({ request_id: "conflict", notes: "Original" });
+        const retry = { request_id: "conflict", retry: { notes: "Original" }, notes: "Draft" };
+        await expect(care({ ...retry, visit_date: "2026-07-31" })).rejects.toThrow(/history/i);
+        await owner.mutation(api.visitations.update, { id: visit!._id, notes: "Other correction" });
+        await expect(care(retry)).rejects.toThrow(/history/i);
+        expect((await t.run(ctx => ctx.db.get(visit!._id)))?.notes).toBe("Other correction");
+    });
     it("keeps one corrected timeline, chronological caches and completed tasks after edits", async () => {
         const { t, owner, ids, care } = await fixture();
         const v = await care({ request_id: "care-retry", notes: "Original" });
