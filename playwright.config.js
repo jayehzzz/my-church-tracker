@@ -21,12 +21,12 @@ export default defineConfig({
       timeout: 120_000,
     },
     {
-      command: "npm run dev:demo -- --port 5195",
+      command: "npm run dev:demo -- --port 5196",
       env: {
         VITE_APP_ENV: "production", VITE_APP_MODE: "live",
         VITE_APP_VARIANT: "rehearsal", VITE_CONVEX_URL: "https://unused.invalid",
       },
-      url: "http://127.0.0.1:5195/people",
+      url: "http://127.0.0.1:5196/people",
       reuseExistingServer: false,
       timeout: 120_000,
     },

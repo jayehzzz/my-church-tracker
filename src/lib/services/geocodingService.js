@@ -52,6 +52,7 @@ export function buildGeocodingAddress({ address, city, state, zip_code } = {}) {
 }
 
 export function externalMapLookupUrl(provider, address) {
+  if (import.meta.env?.VITE_APP_MODE === "demo") return "";
   const query = normalizeGeocodingAddress(address);
   if (!query) return "";
   if (provider === "google") {
@@ -235,6 +236,7 @@ function scheduleRequest(task, minIntervalMs) {
  * with structured address fields so a user can choose the correct one in-app.
  */
 export async function searchAddressCandidates(query, options = {}) {
+  if (import.meta.env?.VITE_APP_MODE === "demo") return [];
   const normalized = normalizeGeocodingAddress(query);
   if (!normalized) return [];
 
@@ -296,6 +298,7 @@ export async function searchAddressCandidates(query, options = {}) {
  * a directory contains several addresses without saved coordinates.
  */
 export async function geocodeAddress(address, options = {}) {
+  if (import.meta.env?.VITE_APP_MODE === "demo") return null;
   const normalized = normalizeGeocodingAddress(address);
   if (!normalized) return null;
 

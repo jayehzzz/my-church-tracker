@@ -25,7 +25,7 @@ npm ci
 npm run dev:demo
 ```
 
-Open the local address in the terminal and select **People**. The demo notice confirms you are using fictional records. Some actions are read-only. This command ignores local backend and sign-in settings without editing your files. Stop the server with Ctrl+C.
+Open the local address in the terminal and select **People**. The demo notice confirms you are using fictional records. Some actions are read-only. Address lookup and external maps are disabled. This command ignores local backend and sign-in settings without editing your files. Stop the server with Ctrl+C.
 
 For backend work against a non-production Convex development deployment, configure an untracked `.env.local` with `VITE_APP_MODE=live`, your development `VITE_CONVEX_URL`, and Auth0 settings.
 

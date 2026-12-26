@@ -16,8 +16,11 @@ process.env.VITE_APP_MODE = "demo";
 const server = await createServer({
   mode: "demo",
   envDir: false,
-  cacheDir: "node_modules/.vite-demo",
-  server: { host: "127.0.0.1", port, strictPort: values.port !== undefined },
+  cacheDir: `node_modules/.vite-demo-${port}`,
+  server: {
+    host: "127.0.0.1", port, strictPort: values.port !== undefined,
+    headers: { "Content-Security-Policy": "connect-src 'self' ws://127.0.0.1:*; img-src 'self' data: blob:; form-action 'self'" },
+  },
 });
 const env = server.config.env;
 if (env.VITE_APP_MODE !== "demo" || env.VITE_APP_ENV !== "development" ||

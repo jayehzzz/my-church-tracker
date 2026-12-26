@@ -620,6 +620,9 @@
       </div>
 
       {#if showMoreDetails}<div class="space-y-4">
+        {#if $session.status === "demo"}
+          <p class="text-sm text-muted-foreground">Address search and map checks are off in demo mode. Enter a fictional address below.</p>
+        {:else}
         <div class="rounded-lg border border-border/70 bg-secondary/20 p-4 space-y-3">
           <div>
             <label for="person-address-search" class="text-sm font-medium text-foreground">Search for the correct address</label>
@@ -674,6 +677,7 @@
             </div>
           {/if}
         </div>
+        {/if}
         <Input
           label="House number & street"
           bind:value={formData.address}
@@ -691,6 +695,7 @@
             disabled={saving}
           />
         </div>
+        {#if $session.status !== "demo"}
         <div class="flex flex-wrap items-center gap-3">
           <Button type="button" variant="secondary" onclick={locateAddress} disabled={saving || locatingAddress}>
             {locatingAddress ? "Checking map location…" : "Check map location"}
@@ -701,6 +706,7 @@
         </div>
         {#if locationMessage}
           <p class="text-sm text-muted-foreground" aria-live="polite">{locationMessage}</p>
+        {/if}
         {/if}
       </div>{/if}
     </div>
