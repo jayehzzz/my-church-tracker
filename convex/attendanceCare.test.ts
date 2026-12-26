@@ -22,6 +22,58 @@ async function fixture() {
 const checkin = (person_id: any) => ({ person_id, first_timer: true, made_salvation_decision: false, gave_tithe: false });
 
 describe("authoritative attendance transactions", () => {
+    it("keeps a later closure through historical re-save, no-show and restored attendance", async () => {
+        const { t, owner, ids, service, commitment, care } = await fixture();
+        const promise = await commitment();
+        const register = { total_attendance: 2, guests_count: 1, attendanceData: [checkin(ids.person)] };
+        const saved = await service(register);
+        const welcome = await t.run(ctx => ctx.db.query("follow_up_tasks").unique());
+        expect(welcome).toMatchObject({ automation_key: "attendance_welcome", status: "open" });
+        const visit = await care();
+        await t.run(ctx => ctx.db.patch(ids.person, { pipeline_stage: "closed" }));
+        for (const attended of [true, false, true]) {
+            await service({ id: saved!._id, ...register, attendanceData: attended ? register.attendanceData : [] });
+            const person = await t.run(ctx => ctx.db.get(ids.person));
+            expect(person).toMatchObject({ pipeline_stage: "closed", promises_kept: Number(attended) });
+            expect(person?.first_visit_date).toBe(attended ? "2026-08-02" : undefined);
+            expect((await t.run(ctx => ctx.db.get(promise!._id)))?.resolution).toBe(attended ? "attended" : "no_show");
+            expect((await t.run(ctx => ctx.db.get(welcome!._id)))?.status).toBe("cancelled");
+            expect((await t.run(ctx => ctx.db.get(visit.next_task_id!)))?.status).toBe("open");
+        }
+        expect((await owner.query(api.crm.getContactProfile, { personId: ids.person })).tasks).toHaveLength(2);
+    });
+
+    it("records an old visit without creating a welcome after an explicit closure", async () => {
+        const { t, owner, ids, service, commitment } = await fixture();
+        await commitment();
+        const { task } = await owner.mutation(api.crm.assignContact, { personId: ids.person, assignedLeaderId: ids.leader });
+        await owner.mutation(api.crm.completeTask, {
+            taskId: task!._id, outcome: "not_interested", closeContact: true, closeReason: "moved_away",
+        });
+        await service({ total_attendance: 1, guests_count: 1, attendanceData: [checkin(ids.person)] });
+        expect(await t.run(ctx => ctx.db.get(ids.person))).toMatchObject({
+            pipeline_stage: "closed", first_visit_date: "2026-08-02", promises_kept: 1,
+        });
+        expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toEqual([
+            expect.objectContaining({ _id: task!._id, status: "completed" }),
+        ]);
+    });
+    it("recovers a closure from an old attendance baseline until explicit reactivation", async () => {
+        const { t, owner, ids, service } = await fixture();
+        const register = { total_attendance: 1, guests_count: 1, attendanceData: [checkin(ids.person)] };
+        const saved = await service(register);
+        await t.run(async ctx => {
+            const person = await ctx.db.get(ids.person);
+            await ctx.db.patch(ids.person, {
+                attendance_milestones: { ...person!.attendance_milestones, pipeline_stage: "closed" },
+            });
+        });
+        await service({ id: saved!._id, ...register });
+        expect((await t.run(ctx => ctx.db.get(ids.person)))?.pipeline_stage).toBe("closed");
+        await owner.mutation(api.crm.reactivateContact, { personId: ids.person, assignedLeaderId: ids.leader });
+        await service({ id: saved!._id, ...register });
+        expect((await t.run(ctx => ctx.db.get(ids.person)))?.pipeline_stage).toBe("showed_up");
+    });
     it("queries only the person's plans and refreshes covered Sundays after a date correction", async () => {
         const { t, ids } = await fixture();
         await t.run(async ctx => {

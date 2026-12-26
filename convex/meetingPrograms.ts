@@ -1,4 +1,5 @@
 import { queryFor, mutationFor, authenticatedUser, isAdmin, forbidden } from "./lib/security";
+import { availableTasks } from "./lib/contactPolicy";
 
 import { v } from "convex/values";
 
@@ -150,7 +151,7 @@ export const getLeaderWorkspace = queryFor("meetingPrograms:getLeaderWorkspace")
             .map(meeting => ctx.db.query("meeting_attendance").withIndex("by_meeting", q => q.eq("meeting_id", meeting._id)).collect()))).flat();
         return {
             leaderId: user.person_id, programs: hydrated, people, assignments,
-            tasks: openTasks, commitments: commitments.filter(row => row.gathering_type === "sunday_service"),
+            tasks: await availableTasks(ctx, openTasks, people), commitments: commitments.filter(row => row.gathering_type === "sunday_service"),
             visits, meetings, meetingRows,
         };
     },

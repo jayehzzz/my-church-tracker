@@ -1,5 +1,6 @@
 import { query } from "./_generated/server";
 import { isAdmin, requireUser } from "./lib/security";
+import { availableTasks, canDiscoverOutreach } from "./lib/contactPolicy";
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -17,9 +18,7 @@ export const getFeed = query({
       : user.person_id
         ? await ctx.db.query("follow_up_tasks").withIndex("by_assignee_status", (q) => q.eq("assigned_leader_id", user.person_id!).eq("status", "open")).collect()
         : [];
-    const overdue = isAdmin(user)
-      ? openTasks
-      : openTasks.filter((task) => task.due_date < todayDate);
+    const overdue = await availableTasks(ctx, openTasks.filter((task) => task.due_date < todayDate));
 
     const alerts: Array<{ id: string; type: string; category: string; priority: string; icon: string; title: string; description: string; timestamp: string; href: string }> = [];
     if (overdue.length) {
@@ -46,9 +45,7 @@ export const getFeed = query({
       ]);
       const assigned = new Set(activeAssignments.map((assignment) => assignment.person_id));
       const unassigned = [...contacts, ...guests, ...newBelievers].filter((person) =>
-        !assigned.has(person._id)
-        && person.is_paused !== true
-        && !["do_not_contact", "has_church"].includes(person.contact_category ?? ""),
+        !assigned.has(person._id) && canDiscoverOutreach(person),
       );
       if (unassigned.length) {
         alerts.push({
