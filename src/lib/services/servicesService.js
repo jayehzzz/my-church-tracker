@@ -10,7 +10,7 @@ export async function watchServiceWorkspace({ onServices, onPeople, onAttendance
   try {
     const client = await getConvexClient();
     if (!client) throw unavailableError();
-    for (const [query, callback] of [[api.services.getAll, onServices], [api.people.getAll, onPeople], [api.attendance.getAll, onAttendance]]) {
+    for (const [query, callback] of [[api.services.getAll, onServices], [api.people.getAll, onPeople], [api.attendance.getRegisterRows, onAttendance]]) {
       stops.push(client.onUpdate(query, {}, data => callback?.((data || []).map(mapDoc)), error => onError?.(error)));
     }
     return () => stops.forEach(stop => stop());
