@@ -1,5 +1,5 @@
 import { ConvexError } from "convex/values";
-import type { DataModel, Doc } from "../_generated/dataModel";
+import type { DataModel, Doc, Id } from "../_generated/dataModel";
 import { mutation as rawMutation, query as rawQuery, type QueryCtx, type MutationCtx } from "../_generated/server";
 import type { QueryBuilder, MutationBuilder } from "convex/server";
 import { wrapDatabaseReader, wrapDatabaseWriter, type Rules } from "convex-helpers/server/rowLevelSecurity";
@@ -43,7 +43,7 @@ const givingKeys = new Set([
 ]);
 const careKeys = new Set([
   "note", "commitmentNote", "confirmation_note", "resolution_note", "response_note", "response_note_at",
-  "change_reason", "absence_reason", "absenceReason",
+  "change_reason", "absence_reason", "absenceReason", "source_visitation_id",
   "discipleship_reviews", "notes", "reason", "pause_reason", "description", "nextReason", "closeReason",
 ]);
 function hasRestrictedInput(value: unknown, keys: Set<string>): boolean {
@@ -53,13 +53,48 @@ function hasRestrictedInput(value: unknown, keys: Set<string>): boolean {
     || (key === "clear_fields" && Array.isArray(child) && child.some(field => keys.has(field)))
     || hasRestrictedInput(child, keys));
 }
-export function redactRestricted(value: any, keys: Set<string>): any {
-  if (Array.isArray(value)) return value.map(item => redactRestricted(item, keys));
+
+type TaskResult = Pick<Doc<"follow_up_tasks">, "_id" | "person_id" | "outcome">;
+
+export function redactRestricted(value: any, keys: Set<string>, tasks?: TaskResult[]): any {
+  if (Array.isArray(value)) return value.map(item => redactRestricted(item, keys, tasks));
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value)
+  const copy = Object.fromEntries(Object.entries(value)
     .filter(([key]) => !keys.has(key))
-    .map(([key, child]) => [key, redactRestricted(child, keys)]));
+    .map(([key, child]) => [key, redactRestricted(child, keys, tasks)]));
+  if (keys.has("source_visitation_id")) {
+    // A scheduled care task's priority is derived directly from the visit outcome.
+    if (value.source_visitation_id) delete copy.priority;
+    if (value.task_type && value.outcome !== undefined) {
+      if (tasks && value._id && value.person_id) tasks.push(copy as TaskResult);
+      else delete copy.outcome;
+    }
+  }
+  return copy;
 }
+
+// A visit can close an ordinary task without marking the task as care. Repeat
+// only an outcome independently visible for the same person and source task.
+// Reuse the profile's scoped history. Elsewhere look up only returned task IDs.
+async function projectTaskOutcomes(ctx: QueryCtx, tasks: TaskResult[], history?: Doc<"follow_ups">[]) {
+  const visible = new Map<Id<"follow_up_tasks">, Doc<"follow_ups">>();
+  if (history) {
+    for (const row of history) {
+      if (row.source_task_id && !row.entered_in_error) visible.set(row.source_task_id, row);
+    }
+  } else {
+    await Promise.all([...new Set(tasks.map(task => task._id))].map(async id => {
+      const row = await ctx.db.query("follow_ups").withIndex("by_source_task", q => q.eq("source_task_id", id))
+        .filter(q => q.neq(q.field("entered_in_error"), true)).order("desc").first();
+      if (row) visible.set(id, row);
+    }));
+  }
+  for (const task of tasks) {
+    const row = visible.get(task._id);
+    if (!row || row.contact_id !== task.person_id || row.outcome !== task.outcome) delete task.outcome;
+  }
+}
+
 export const redactConfidential = (value: any) => redactRestricted(value, new Set([...givingKeys, ...careKeys]));
 
 // Unlisted mutations require an administrator. Leaders cannot assign their own
@@ -104,6 +139,8 @@ async function securedContext(ctx: QueryCtx | MutationCtx, user: Doc<"crm_users"
   }
   const createdContacts = new Set<string>();
   const canPerson = (id: string) => admin || assigned.has(id) || programmePeople.has(id) || id === user.person_id;
+  const canReadFollowUp = (row: Doc<"follow_ups">) => canPerson(row.contact_id)
+    && (user.can_view_confidential === true || (row.source_visitation_id === undefined && row.care_status === undefined));
   const canMeeting = (id: string) => admin || managedMeetings.has(id) || createdMeetings.has(id);
   const canProgramme = (id: string) => admin || managedPrograms.has(id);
   const canRecord = (doc: any) => admin || Boolean(doc.person_id && canPerson(String(doc.person_id)));
@@ -142,8 +179,8 @@ async function securedContext(ctx: QueryCtx | MutationCtx, user: Doc<"crm_users"
       insert: async (_, doc) => canMeeting(String(doc.meeting_id)) && canPerson(String(doc.person_id)),
     },
     follow_ups: {
-      read: async (_, doc) => canPerson(String(doc.contact_id)) && (!doc.source_visitation_id || !!user.can_view_confidential),
-      modify: async (_, doc) => canPerson(String(doc.contact_id)) && (!doc.source_visitation_id || !!user.can_view_confidential) && (admin || doc.leader_id === user.person_id),
+      read: async (_, doc) => canReadFollowUp(doc),
+      modify: async (_, doc) => canReadFollowUp(doc) && (admin || doc.leader_id === user.person_id),
       insert: async (_, doc) => admin || (canPerson(String(doc.contact_id)) && doc.leader_id === user.person_id),
     },
     // Care purpose/outcome can itself reveal confidential pastoral information.
@@ -348,7 +385,10 @@ function authenticateBuilder(builder: any, name: string, write: boolean) {
     }
     const result = await definition.handler(guardedContext, args);
     if (user.can_view_confidential && canViewGiving(user)) return result;
-    const redacted = redactRestricted(redactRestricted(result, user.can_view_confidential ? new Set() : careKeys), canViewGiving(user) ? new Set() : givingKeys);
+    const tasks: TaskResult[] = [];
+    const restricted = new Set([...(user.can_view_confidential ? [] : careKeys), ...(canViewGiving(user) ? [] : givingKeys)]);
+    const redacted = redactRestricted(result, restricted, user.can_view_confidential ? undefined : tasks);
+    if (tasks.length) await projectTaskOutcomes(guardedContext, tasks, name === "crm:getContactProfile" ? result.follow_ups : undefined);
     if (["meetingPrograms:getAll", "meetingPrograms:update"].includes(name)) {
       const restore = (original: any, safe: any) => original && safe && typeof original === "object"
         ? { ...safe, description: original.description } : safe;

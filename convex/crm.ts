@@ -618,6 +618,9 @@ export const getDashboard = queryFor("crm:getDashboard")({
             && (!args.leaderId || task.assigned_leader_id === args.leaderId),
         );
         const priorityRank: Record<TaskPriority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+        // A visit can set priority from its confidential outcome. Keep queue order neutral too.
+        const rank = (task: Doc<"follow_up_tasks">) =>
+            priorityRank[task.source_visitation_id && !user.can_view_confidential ? "normal" : task.priority];
         const enrichedTasks = scopedTasks
             .map((task) => ({
                 ...task,
@@ -630,7 +633,7 @@ export const getDashboard = queryFor("crm:getDashboard")({
             }))
             .sort((a, b) =>
                 a.due_date.localeCompare(b.due_date)
-                || priorityRank[a.priority] - priorityRank[b.priority],
+                || rank(a) - rank(b),
             );
         const openTaskByPerson = new Map(
             enrichedTasks
@@ -1223,14 +1226,12 @@ export const updateMissedSundayReason = mutationFor("crm:updateMissedSundayReaso
     },
 });
 
-function profileTask(task: Doc<"follow_up_tasks">, canViewCare: boolean, visibleOutcomes: ReadonlyMap<Id<"follow_up_tasks">, string>) {
+function profileTask(task: Doc<"follow_up_tasks">, canViewCare: boolean) {
     if (canViewCare) return task;
-    const { _id, person_id, assigned_leader_id, task_type, status, due_date, created_at, completed_at } = task;
-    const outcome = visibleOutcomes.get(_id);
-    return {
-        _id, person_id, assigned_leader_id, task_type, status, due_date, created_at, completed_at,
-        ...(outcome !== undefined && outcome === task.outcome ? { outcome } : {}),
-    };
+    const { _id, person_id, assigned_leader_id, task_type, status, due_date, created_at, completed_at,
+        outcome, priority, source_visitation_id } = task;
+    return { _id, person_id, assigned_leader_id, task_type, status, due_date, created_at, completed_at,
+        outcome, priority, source_visitation_id };
 }
 
 export const getContactProfile = queryFor("crm:getContactProfile")({
@@ -1239,7 +1240,7 @@ export const getContactProfile = queryFor("crm:getContactProfile")({
         const person = await ctx.db.get(args.personId);
         if (!person) throw new Error("Contact not found");
 
-        const [assignments, tasks, history, commitments, meetingAttendance, visitations] = await Promise.all([
+        const [assignments, tasks, followUps, commitments, meetingAttendance, visitations] = await Promise.all([
             ctx.db
                 .query("follow_up_assignments")
                 .withIndex("by_person", (q) => q.eq("person_id", args.personId))
@@ -1266,16 +1267,6 @@ export const getContactProfile = queryFor("crm:getContactProfile")({
                 .collect(),
         ]);
         const canViewCare = authenticatedUser(ctx).can_view_confidential === true;
-        const followUps = canViewCare ? history : history.filter(row => !row.source_visitation_id && !row.care_status);
-        // A visit can close an ordinary task without marking the task as care.
-        // Only repeat outcomes independently visible in this person's follow-up history.
-        const visibleOutcomes = new Map<Id<"follow_up_tasks">, string>();
-        if (!canViewCare) {
-            for (const row of followUps) {
-                if (row.source_task_id && !row.entered_in_error) visibleOutcomes.set(row.source_task_id, row.outcome);
-            }
-        }
-
         const leaderIds = new Set<Id<"people">>();
         assignments.forEach((item) => leaderIds.add(item.assigned_leader_id));
         tasks.forEach((item) => leaderIds.add(item.assigned_leader_id));
@@ -1313,7 +1304,7 @@ export const getContactProfile = queryFor("crm:getContactProfile")({
             } : null,
             tasks: tasks
                 .map((task) => ({
-                    ...profileTask(task, canViewCare, visibleOutcomes),
+                    ...profileTask(task, canViewCare),
                     assigned_leader: leaderById.get(task.assigned_leader_id) ?? null,
                 }))
                 .sort((a, b) => b.created_at.localeCompare(a.created_at)),

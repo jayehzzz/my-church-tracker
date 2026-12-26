@@ -231,11 +231,12 @@ describe("public backend boundaries", () => {
     for (const name of ["leader", "admin", "pastoral"]) {
       const profile = await profileFor(name);
       const completed = profile.tasks.find(task => task._id === ids.task);
-      expect(completed).toMatchObject({ status: "completed", assigned_leader_id: ids.leaderPerson });
+      expect(completed).toMatchObject({ status: "completed", assigned_leader_id: ids.leaderPerson, priority: "normal" });
       expect(completed).not.toHaveProperty("outcome");
       const next = profile.tasks.find(task => task._id === visit!.next_task_id);
       expect(next).toMatchObject({ status: "open", task_type: "member_care", due_date: "2026-09-10" });
       expect(next).not.toHaveProperty("source_visitation_id");
+      expect(next).not.toHaveProperty("priority");
       expect(JSON.stringify(profile)).not.toContain("fixture_care_result");
       expect(profile.tasks.find(task => task._id === call)).toHaveProperty("outcome", "no_response");
       expect(profile.follow_ups).toContainEqual(expect.objectContaining({ source_task_id: call, outcome: "no_response" }));
@@ -245,6 +246,123 @@ describe("public backend boundaries", () => {
     const careRow = permitted.follow_ups.find(row => row.source_task_id === ids.task)!;
     await t.run(ctx => ctx.db.patch(careRow._id, { source_visitation_id: undefined }));
     expect(JSON.stringify(await profileFor("leader"))).not.toContain("fixture_care_result");
+  });
+
+  it("protects linked tasks in both correction previews while keeping ordinary call results", async () => {
+    const { as, ids, t } = await fixture();
+    const call = await as("leader").mutation(api.crm.completeTask, {
+      taskId: ids.task, outcome: "no_response", followUpDate: "2026-09-05", nextActionDate: "2026-09-06",
+      commitment: { gatheringType: "sunday_service", gatheringDate: "2026-09-13", response: "maybe" },
+    });
+    expect(call.task?.outcome).toBe("no_response");
+    const nextId = call.next_task!._id;
+    const visit = await as("pastoral").mutation(api.visitations.create, {
+      person_id: ids.assigned, source_task_id: nextId, visit_date: "2026-09-06",
+      outcome: "fixture_care_result", follow_up_required: false,
+    });
+    const preview = (name: string) => as(name).query(api.corrections.previewFollowUp, { followUpId: call.follow_up!._id });
+    const linked = (name: string) => as(name).query(api.corrections.previewCommitment, { commitmentId: call.commitment!._id });
+    expect((await preview("pastoral")).next_task.outcome).toBe("fixture_care_result");
+    expect((await linked("owner")).linked_tasks).toContainEqual(expect.objectContaining({ _id: nextId, outcome: "fixture_care_result" }));
+
+    await t.run(ctx => ctx.db.patch(ids.users.pastoral, { can_view_confidential: false }));
+    for (const name of ["leader", "admin", "pastoral"]) {
+      const result = await preview(name);
+      expect(result.source_task).toMatchObject({ outcome: "no_response", priority: "normal" });
+      expect(result.next_task).toMatchObject({ _id: nextId, status: "completed", priority: "normal" });
+      expect(result.next_task).not.toHaveProperty("outcome");
+      expect(result.can_cancel_next_task).toBe(false);
+      const commitment = await linked(name);
+      expect(commitment.linked_tasks).toContainEqual(expect.objectContaining({ _id: ids.task, outcome: "no_response" }));
+      expect(commitment.linked_tasks).toContainEqual(expect.objectContaining({ _id: nextId, status: "completed" }));
+      expect(JSON.stringify([result, commitment])).not.toContain("fixture_care_result");
+    }
+
+    // Removing a visit leaves the completed task with no supporting history.
+    await as("owner").mutation(api.visitations.remove, { id: visit!._id });
+    expect((await preview("owner")).next_task.outcome).toBe("fixture_care_result");
+    expect((await preview("leader")).next_task).not.toHaveProperty("outcome");
+  });
+
+  it("keeps legacy care history out of contact and leader timelines after revocation", async () => {
+    const { as, ids, t } = await fixture();
+    const legacy = await t.run(async ctx => {
+      const row = { contact_id: ids.assigned, leader_id: ids.leaderPerson, follow_up_date: "2026-09-05", method: "call", created_at: now };
+      await ctx.db.insert("follow_ups", { ...row, outcome: "no_response" });
+      return ctx.db.insert("follow_ups", { ...row, care_status: "completed", outcome: "fixture_care_result" });
+    });
+    const timelines = (name: string) => Promise.all([
+      as(name).query(api.follow_ups.getByContact, { contactId: ids.assigned }),
+      as(name).query(api.follow_ups.getByLeader, { leaderId: ids.leaderPerson }),
+    ]);
+    for (const rows of await timelines("pastoral")) {
+      expect(rows).toContainEqual(expect.objectContaining({ _id: legacy, outcome: "fixture_care_result" }));
+    }
+    await t.run(ctx => ctx.db.patch(ids.users.pastoral, { can_view_confidential: false }));
+    for (const name of ["leader", "admin", "pastoral"]) {
+      for (const rows of await timelines(name)) {
+        expect(rows.map(row => row.outcome)).toEqual(["no_response"]);
+      }
+      await expect(as(name).query(api.corrections.previewFollowUp, { followUpId: legacy })).rejects.toThrow(/unavailable/);
+    }
+  });
+
+  it("hides visit-derived priority in open queues without reordering or masking ordinary tasks", async () => {
+    const { as, ids, t } = await fixture();
+    const visit = await as("pastoral").mutation(api.visitations.create, {
+      person_id: ids.assigned, visit_date: "2026-09-05", outcome: "concerns_shared",
+      follow_up_required: true, follow_up_date: "2026-09-06",
+    });
+    const queue = (name: string) => as(name).query(api.meetingPrograms.getLeaderWorkspace, {});
+    const dashboard = (name: string) => as(name).query(api.crm.getDashboard, { serviceDate: "2026-09-06" });
+    const careId = visit!.next_task_id;
+    expect((await queue("pastoral")).tasks.find(task => task._id === careId)).toMatchObject({
+      source_visitation_id: visit!._id, priority: "high",
+    });
+    expect((await dashboard("pastoral")).open_tasks[0]._id).toBe(careId);
+    await t.run(ctx => ctx.db.patch(ids.users.pastoral, { can_view_confidential: false }));
+    const data = await dashboard("pastoral");
+    expect(data.open_tasks[0]._id).toBe(ids.task);
+    for (const tasks of [(await queue("pastoral")).tasks, data.open_tasks, data.member_care_tasks]) {
+      const care = tasks.find(task => task._id === careId);
+      expect(care).toMatchObject({ task_type: "member_care", status: "open", due_date: "2026-09-06" });
+      expect(care).not.toHaveProperty("source_visitation_id");
+      expect(care).not.toHaveProperty("priority");
+    }
+    expect(data.open_tasks.find(task => task._id === ids.task)?.priority).toBe("normal");
+  });
+
+  it("keeps programme task scheduling usable when a visit completes a meeting task", async () => {
+    const { as, ids, t } = await fixture();
+    const program = await as("owner").mutation(api.meetingPrograms.create, {
+      code: "test", name: "Test", meeting_type: "bacenta", category: "bacenta", default_format: "in_person",
+      leader_ids: [ids.leaderPerson], member_ids: [ids.assigned],
+    });
+    const programId = program!._id;
+    const meeting = await as("leader").mutation(api.meetings.record, {
+      program_id: programId, meeting_type: "bacenta", meeting_date: "2026-09-05", attendanceData: [], markComplete: true,
+    });
+    const task = await as("leader").mutation(api.meetingFollowUps.createTask, {
+      meetingId: meeting!._id, personId: ids.assigned, assignedLeaderId: ids.leaderPerson, dueDate: "2026-09-06",
+    });
+    const visit = await as("pastoral").mutation(api.visitations.create, {
+      person_id: ids.assigned, source_task_id: task!._id, visit_date: "2026-09-06",
+      outcome: "fixture_care_result", follow_up_required: true, follow_up_date: "2026-09-10",
+    });
+    await t.run(ctx => ctx.db.patch(ids.task, { priority: "high" }));
+    const programme = (name: string) => as(name).query(api.meetingFollowUps.getForProgram, { programId });
+    expect((await programme("pastoral")).tasks[0].outcome).toBe("fixture_care_result");
+    await t.run(ctx => ctx.db.patch(ids.users.pastoral, { can_view_confidential: false }));
+    for (const name of ["leader", "admin", "pastoral"]) {
+      const result = await programme(name);
+      expect(result.tasks[0]).toMatchObject({ _id: task!._id, status: "completed", meeting_id: meeting!._id, program_id: programId });
+      expect(result.tasks[0]).not.toHaveProperty("outcome");
+      expect(result.openTasks.find(row => row._id === ids.task)?.priority).toBe("high");
+      const next = result.openTasks.find(row => row._id === visit!.next_task_id);
+      expect(next).toMatchObject({ status: "open", assigned_leader_id: ids.leaderPerson, due_date: "2026-09-10", task_type: "member_care" });
+      expect(next).not.toHaveProperty("source_visitation_id");
+      expect(next).not.toHaveProperty("priority");
+    }
   });
 
   it("records the session actor and cannot forge completion/creation attribution", async () => {
