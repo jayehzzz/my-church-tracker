@@ -279,8 +279,6 @@ async function checkedRegister(ctx: MutationCtx, id: Id<"meetings">, expected?: 
     if (snapshot.missing.size && !removeMissingProfiles) {
         throw new ConvexError("Review and confirm the missing profiles in the meeting editor before saving.");
     }
-    // Do not recreate missing regulars as absences or change the programme roster.
-    for (const personId of snapshot.missing) snapshot.register.regularIds.delete(personId);
     return snapshot;
 }
 
@@ -457,6 +455,7 @@ export const syncAttendance = mutationFor("meetings:syncAttendance")({
 
 async function syncMeetingAttendance(ctx: MutationCtx, args: {
     meetingId: Id<"meetings">;
+    reviewedMissing?: ReadonlySet<Id<"people">>;
     attendanceData: Array<{ person_id: Id<"people">; status?: string; arrived_late?: boolean; left_early?: boolean; first_timer?: boolean }>;
     unnamedGuestsCount: number;
     markComplete: boolean;
@@ -475,6 +474,8 @@ async function syncMeetingAttendance(ctx: MutationCtx, args: {
                 [...args.attendanceData, ...(args.markComplete ? [...regularIds]
                     .filter(personId => !args.attendanceData.some(record => String(record.person_id) === personId))
                     .map(personId => ({ person_id: personId as Id<"people">, status: "absent", first_timer: false, arrived_late: false, left_early: false })) : [])]
+                    // Either the form or a reloaded programme roster can reintroduce a confirmed removal.
+                    .filter(record => record.status !== "absent" || !args.reviewedMissing?.has(record.person_id))
                     .map((record) => [String(record.person_id), record]),
             ).values(),
         );
@@ -692,7 +693,10 @@ export const record = mutationFor("meetings:record")({
         // Only unfinished meetings need the new programme's roster. Keep confirmed removals in the dated register.
         const reloadRoster = data.program_id && data.program_id !== snapshot?.meeting.program_id && !snapshot?.meeting.attendance_completed_at;
         const register = reloadRoster ? undefined : snapshot?.register;
-        await syncMeetingAttendance(ctx, { meetingId, attendanceData, unnamedGuestsCount: data.unnamed_guests_count ?? 0, markComplete }, register);
+        await syncMeetingAttendance(ctx, {
+            meetingId, attendanceData, unnamedGuestsCount: data.unnamed_guests_count ?? 0, markComplete,
+            reviewedMissing: snapshot?.missing,
+        }, register);
         return await hydrateMeeting(ctx, await ctx.db.get(meetingId));
     },
 });
