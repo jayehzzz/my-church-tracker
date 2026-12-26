@@ -151,6 +151,36 @@ it('keeps a conflicting draft visible and reloads the latest register only on re
   })));
 });
 
+it('keeps a merged selection and draft totals visible until the editor corrects attendance', async () => {
+  const onsave = vi.fn();
+  const message = 'The profile for Other Member was merged. Go back to Attendance, untick the old profile and select the current one before saving.';
+  services.record.mockResolvedValueOnce({ error: { data: message } });
+  services.getForEdit.mockResolvedValue(snapshot({ total_attendance: 2 }, [{ person_id: 'usual', gave_tithe: true }]));
+  const view = render(ServiceForm, { isOpen: true, service: { id: 'existing' }, onsave });
+  await view.findByLabelText(/Service Date/);
+  await fireEvent.click(view.getByRole('button', { name: /2 Attendance/ }));
+  await fireEvent.click(await view.findByRole('button', { name: 'Other Member Member' }));
+  await fireEvent.click(view.getByRole('button', { name: 'Review service' }));
+  await fireEvent.input(view.getByLabelText('Total Attendance'), { target: { value: '5' } });
+  await fireEvent.click(view.getByRole('button', { name: 'Save service record' }));
+  expect(await view.findByRole('alert')).toHaveTextContent(message);
+  expect(view.getByLabelText('Total Attendance')).toHaveValue(5);
+  expect(onsave).not.toHaveBeenCalled();
+
+  await fireEvent.click(view.getByRole('button', { name: 'Back' }));
+  const duplicate = view.getByRole('button', { name: 'Other Member Member' });
+  expect(duplicate).toHaveAttribute('aria-pressed', 'true');
+  await fireEvent.click(duplicate);
+  await fireEvent.click(view.getByRole('button', { name: 'Review service' }));
+  await fireEvent.click(view.getByRole('button', { name: 'Save service record' }));
+  await waitFor(() => expect(onsave).toHaveBeenCalledTimes(1));
+  expect(services.getForEdit).toHaveBeenCalledTimes(1);
+  expect(services.record).toHaveBeenLastCalledWith(expect.objectContaining({
+    expectedRegisterVersion: 'original', total_attendance: 5,
+    attendanceData: [expect.objectContaining({ person_id: 'usual', gave_tithe: true })],
+  }));
+});
+
 it('asks before discarding an attendance-only edit and keeps the selection if declined', async () => {
   services.getForEdit.mockResolvedValue(snapshot({ total_attendance: 2 }, [{ person_id: 'other' }]));
   const view = render(ServiceForm, { isOpen: true, service: { id: 'existing' } });

@@ -371,13 +371,22 @@ export async function syncServiceAttendance(ctx: MutationCtx, serviceId: Id<"ser
     const existing = preparedRows ?? await prepareServiceCounts(ctx, serviceId);
     if (existing.some(row => row.service_id !== serviceId)) throw new Error("Attendance belongs to another service");
     const incoming = new Map(data.map(r => [r.person_id, r]));
+    // A merge can leave the service version unchanged. Check every submitted
+    // identity, including retained rows, while still allowing removal of old ones.
+    for (const personId of incoming.keys()) {
+        const person = await ctx.db.get(personId);
+        if (!person) throw new Error("Person not found");
+        if (person.merged_into_id) {
+            const name = [person.first_name, person.last_name].filter(Boolean).join(" ");
+            throw new ConvexError(`The profile for ${name} was merged. Go back to Attendance, untick the old profile and select the current one before saving.`);
+        }
+    }
     for (const row of existing) {
         const next = incoming.get(row.person_id);
         if (next) { await ctx.db.patch(row._id, next); incoming.delete(row.person_id); }
         else await ctx.db.delete(row._id);
     }
     for (const row of incoming.values()) {
-        if (!await ctx.db.get(row.person_id)) throw new Error("Person not found");
         await ctx.db.insert("attendance", { ...row, service_id: serviceId, created_at: now() });
     }
     await reconcileServiceCounts(ctx, serviceId, explicit);

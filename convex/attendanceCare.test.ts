@@ -190,6 +190,63 @@ describe("authoritative attendance transactions", () => {
         expect(corrected).toMatchObject({ total_attendance: 5, unnamed_attendance_count: 5, individuals: [] });
         expect(await t.run(ctx => ctx.db.get(c!._id))).toMatchObject({ resolution: "no_show" });
     });
+    it("rejects a newly selected merged profile even when the service version is current, then accepts the retained profile", async () => {
+        const { t, owner, ids, service } = await fixture();
+        const sourceId = (await owner.mutation(api.people.create, { first_name: "Duplicate", member_status: "guest" }))!._id;
+        const targetId = ids.person;
+        const leader = { ...checkin(ids.leader), first_timer: false };
+        const id = (await service({ total_attendance: 3, guests_count: 1, attendanceData: [leader] }))!._id;
+        const draft = await owner.query(api.services.getForEdit, { id });
+        const { sourceUpdatedAt, targetUpdatedAt } = await owner.query(api.people.getMergePreview, { sourceId, targetId });
+        await owner.mutation(api.people.mergeReviewed, { sourceId, targetId, sourceUpdatedAt, targetUpdatedAt });
+        expect((await owner.query(api.services.getForEdit, { id })).version).toBe(draft.version);
+
+        const snapshot = () => t.run(async ctx => ({
+            service: await ctx.db.get(id),
+            attendance: await ctx.db.query("attendance").collect(),
+            evidence: await ctx.db.query("attendance_visit_evidence").collect(),
+            source: await ctx.db.get(sourceId),
+        }));
+        const before = await snapshot();
+        const edit = { id, total_attendance: 4, guests_count: 1, tithers_count: 1, location: "New venue" };
+        const changedLeader = { ...leader, gave_tithe: true };
+        const attendanceData = [changedLeader, { ...checkin(sourceId), explicit_first_visit: true }];
+        await expect(service({ ...edit, expectedRegisterVersion: draft.version, attendanceData }))
+            .rejects.toThrow(/Duplicate was merged.*Attendance.*select the current one/);
+        await expect(service({ ...edit, attendanceData })).rejects.toThrow(/merged/i);
+        await expect(owner.mutation(api.attendance.syncAttendance, {
+            serviceId: id, attendanceData: [checkin(sourceId)],
+        })).rejects.toThrow(/merged/i);
+        expect(await snapshot()).toEqual(before);
+
+        await service({ ...edit, expectedRegisterVersion: draft.version, attendanceData: [changedLeader, checkin(targetId)] });
+        const saved = await owner.query(api.services.getForEdit, { id });
+        expect(saved.attendanceData).toHaveLength(2);
+        expect(saved.attendanceData).toEqual(expect.arrayContaining([
+            expect.objectContaining({ person_id: ids.leader, gave_tithe: true }),
+            expect.objectContaining({ person_id: targetId }),
+        ]));
+    });
+    it("rejects a merged profile on service creation or resubmission of a legacy row, but allows its removal", async () => {
+        const { t, owner, ids, service } = await fixture();
+        const sourceId = await t.run(ctx => ctx.db.insert("people", {
+            first_name: "Duplicate", last_name: "", member_status: "archived", merged_into_id: ids.leader,
+            created_at: stamp, updated_at: stamp,
+        }));
+        const data = { total_attendance: 1, guests_count: 1, attendanceData: [checkin(sourceId)] };
+        await expect(service(data)).rejects.toThrow(/merged/i);
+        expect(await t.run(ctx => ctx.db.query("services").collect())).toHaveLength(0);
+        const dataWithoutDuplicate = { ...data, attendanceData: [checkin(ids.person)] };
+        const id = (await service(dataWithoutDuplicate))!._id;
+        await t.run(async ctx => {
+            await ctx.db.patch(ids.person, { member_status: "archived" });
+            await ctx.db.insert("attendance", { service_id: id, person_id: sourceId, created_at: stamp });
+        });
+        await expect(service({ id, ...data })).rejects.toThrow(/merged/i);
+        // An ordinary archived attendee can still be retained on a historical register.
+        await service({ id, ...dataWithoutDuplicate });
+        expect(await t.run(ctx => ctx.db.query("attendance").collect())).toMatchObject([{ person_id: ids.person }]);
+    });
     it("guards saved headcounts independently of named rows and rejects a delayed edit retry", async () => {
         const { owner, service } = await fixture();
         const id = (await service({ request_id: "create", total_attendance: 7 }))!._id;
