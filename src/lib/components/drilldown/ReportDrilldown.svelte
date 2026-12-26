@@ -42,7 +42,7 @@
             {/each}
           </ul>
         {/if}
-      {:else}<p class="mb-3 font-medium">{metric.key === 'prayerHours' ? `${(rows.reduce((sum, row) => sum + Number(row.duration_minutes || 0), 0) / 60).toFixed(1)} hours` : rows.reduce((sum, row) => sum + metric.contribution(row), 0)} from {rows.length} matching records</p>{/if}
+      {:else}<p class="mb-3 font-medium">{metric.key === 'prayerHours' ? `${metric.displayTotal.toFixed(1)} hours` : rows.reduce((sum, row) => sum + metric.contribution(row), 0)} from {rows.length} matching {rows.length === 1 ? 'record' : 'records'}</p>{/if}
       {#if metric.note}<p class="mb-3 text-sm text-muted-foreground">{metric.note}</p>{/if}
       <ContributionList domain={metric.domain === 'evangelism' ? 'contact' : metric.domain === 'visitation' ? 'care' : metric.domain === 'services' ? 'service' : metric.domain === 'meetings' ? 'meeting' : 'person'} records={display(metric, rows)} onselect={row => navigate({ kind: 'record', key: metric.key, id: row.id, title: row.title }, row.id)} />
     {/if}

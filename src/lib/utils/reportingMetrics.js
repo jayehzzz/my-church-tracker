@@ -50,11 +50,16 @@ export function isSuccessfulCare(visitation) {
   return !UNSUCCESSFUL_CARE_OUTCOMES.has(visitation?.outcome);
 }
 
+// Six minutes make one tenth of an hour. Round after summing the minutes.
+export function roundedHours(minutes) {
+  return Math.round(minutes / 6) / 10;
+}
+
 export function prayerHours(meetings, now = new Date()) {
   const minutes = (meetings || [])
     .filter((meeting) => isHeldMeeting(meeting, now) && isPrayerMeeting(meeting))
     .reduce((sum, meeting) => sum + (Number(meeting.duration_minutes) || 0), 0);
-  return Math.round((minutes / 60) * 10) / 10;
+  return roundedHours(minutes);
 }
 
 export function completedCareCount(visitations) {
