@@ -204,3 +204,252 @@ it("reuses existing profiles and rolls back both records when duplicate contact 
   await expect(create({ createPerson: true })).rejects.toThrow(/real name/);
   await expect(create({ nameUnknown: false, firstName: 'Layla', personId: ids.layla })).rejects.toThrow(/own inviter/);
 });
+
+describe("reviewed merges with split visit history", () => {
+  async function mergeFixture() {
+    const data = await fixture();
+    const { owner, ids } = data;
+    const duplicate = await owner.mutation(api.people.create, { first_name: "Nia", member_status: "guest" });
+    const sourceId = duplicate!._id, targetId = ids.guest;
+    const preview = () => owner.query(api.people.getMergePreview, { sourceId, targetId });
+    const merge = async () => {
+      const { sourceUpdatedAt, targetUpdatedAt } = await preview();
+      return owner.mutation(api.people.mergeReviewed, { sourceId, targetId, sourceUpdatedAt, targetUpdatedAt });
+    };
+    const visit = (person_id: typeof targetId, service_date: string, explicit_first_visit = false) =>
+      owner.mutation(api.services.record, {
+        service_date, service_type: "sunday_service", total_attendance: 3, guests_count: 2,
+        salvation_decisions: 0, tithers_count: 0,
+        attendanceData: [{ person_id, first_timer: true, explicit_first_visit, gave_tithe: false, made_salvation_decision: false }],
+      });
+    return { ...data, sourceId, targetId, preview, merge, visit };
+  }
+
+  it.each(["source", "target"])("links the invitation when the %s held the check-in", async side => {
+    const { t, create, dashboard, sourceId, targetId, merge, visit } = await mergeFixture();
+    const day = "2026-09-27";
+    const invitation = await create({
+      serviceDate: day, nameUnknown: false, firstName: "Nia", personId: side === "source" ? targetId : sourceId,
+    });
+    const service = await visit(side === "source" ? sourceId : targetId, day);
+    expect((await dashboard(day)).attendance_forecast.expected_total).toBe(1);
+    await merge();
+    const linked = await t.run(ctx => ctx.db.get(invitation!._id));
+    expect(linked).toMatchObject({ person_id: targetId, attendance_service_id: service!._id });
+    expect(linked!.history.at(-1)!.action).toBe("actual_attendance_linked");
+    expect((await dashboard(day)).attendance_forecast.expected_total).toBe(0);
+    expect(await t.run(ctx => ctx.db.get(targetId))).toMatchObject({ first_visit_date: day, member_status: "guest" });
+    expect(await t.run(ctx => ctx.db.get(sourceId))).toMatchObject({ merged_into_id: targetId, member_status: "archived" });
+    expect(await t.run(ctx => ctx.db.query("attendance").collect())).toMatchObject([{ person_id: targetId }]);
+  });
+
+  it.each([
+    ["attendance", "target"], ["commitment", "target"], ["attendance", "source"],
+  ])("requires review when moving %s with a closed %s", async (moving, side) => {
+    const { t, owner, ids, sourceId, targetId, preview, merge, visit } = await mergeFixture();
+    const attendee = moving === "attendance" ? sourceId : targetId;
+    const confirmed = moving === "attendance" ? targetId : sourceId;
+    const day = "2026-09-20";
+    await visit(attendee, day);
+    const commitment = await owner.mutation(api.crm.recordCommitment, {
+      personId: confirmed, leaderId: ids.leader, gatheringType: "sunday_service", gatheringDate: day, response: "yes",
+    });
+    const closedId = side === "target" ? targetId : sourceId;
+    await t.run(ctx => ctx.db.patch(closedId, { pipeline_stage: "closed" }));
+    const review = await preview();
+    expect(review.canMerge).toBe(false);
+    expect(review.conflictReasons.join(" ")).toMatch(/closed/i);
+    await expect(merge()).rejects.toThrow(/closed/i);
+    expect((await t.run(ctx => ctx.db.get(closedId)))!.pipeline_stage).toBe("closed");
+    expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toHaveLength(0);
+    expect(await t.run(ctx => ctx.db.get(commitment!._id))).toMatchObject({ person_id: confirmed, resolution: "pending" });
+    expect(await t.run(ctx => ctx.db.query("attendance").unique())).toMatchObject({ person_id: attendee });
+  });
+
+  it.each(["pending", "no_show"])("credits a moved %s confirmation against an existing check-in", async resolution => {
+    const { t, owner, ids, sourceId, targetId, merge, visit } = await mergeFixture();
+    const day = "2026-09-20";
+    const confirm = () => owner.mutation(api.crm.recordCommitment, {
+      personId: sourceId, leaderId: ids.leader, gatheringType: "sunday_service", gatheringDate: day, response: "yes",
+    });
+    // Recording the register after the confirmation marks the duplicate absent.
+    const before = resolution === "no_show" ? await confirm() : null;
+    const service = await visit(targetId, day);
+    const commitment = before ?? await confirm();
+    expect((await t.run(ctx => ctx.db.get(commitment!._id)))!.resolution).toBe(resolution);
+    await merge();
+    expect(await t.run(ctx => ctx.db.get(commitment!._id))).toMatchObject({
+      person_id: targetId, resolution: "attended", service_id: service!._id,
+    });
+    expect(await t.run(ctx => ctx.db.get(targetId))).toMatchObject({ promises_kept: 1 });
+    expect(await t.run(ctx => ctx.db.query("attendance").collect())).toHaveLength(1);
+    expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toMatchObject([
+      { person_id: targetId, automation_key: "attendance_welcome", status: "open" },
+    ]);
+  });
+
+  it("leaves an unrelated confirmation pending without replaying a closed profile", async () => {
+    const { t, owner, ids, sourceId, targetId, merge, visit } = await mergeFixture();
+    await visit(targetId, "2026-09-20");
+    await t.run(ctx => ctx.db.patch(targetId, { pipeline_stage: "closed" }));
+    const commitment = await owner.mutation(api.crm.recordCommitment, {
+      personId: sourceId, leaderId: ids.leader, gatheringType: "sunday_service", gatheringDate: "2026-09-27", response: "yes",
+    });
+    await merge();
+    expect(await t.run(ctx => ctx.db.get(commitment!._id))).toMatchObject({ person_id: targetId, resolution: "pending" });
+    expect((await t.run(ctx => ctx.db.get(targetId)))!.pipeline_stage).toBe("closed");
+    expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toHaveLength(0);
+  });
+
+  it("keeps one first timer, repeat guest totals, unnamed counts and one existing welcome", async () => {
+    const { t, owner, ids, sourceId, targetId, merge, visit } = await mergeFixture();
+    await owner.mutation(api.crm.recordCommitment, {
+      personId: targetId, leaderId: ids.leader, gatheringType: "sunday_service", gatheringDate: "2026-09-27", response: "yes",
+    });
+    const later = await visit(targetId, "2026-09-27");
+    const earlier = await visit(sourceId, "2026-09-20", true);
+    const welcome = await t.run(ctx => ctx.db.query("follow_up_tasks").unique());
+    expect(welcome?.automation_key).toBe("attendance_welcome");
+    await merge();
+    expect(await t.run(ctx => ctx.db.get(targetId))).toMatchObject({ first_visit_date: "2026-09-20", promises_kept: 1 });
+    const rows = await t.run(ctx => ctx.db.query("attendance").collect());
+    expect(rows.filter(row => row.first_timer)).toMatchObject([{ person_id: targetId, service_id: earlier!._id }]);
+    expect(await t.run(ctx => ctx.db.query("attendance_visit_evidence").unique())).toMatchObject({
+      person_id: targetId, service_id: earlier!._id, kind: "explicit_first_visit",
+    });
+    expect(await t.run(ctx => ctx.db.get(later!._id))).toMatchObject({
+      total_attendance: 3, guests_count: 2, unnamed_attendance_count: 2, unnamed_guests_count: 1,
+    });
+    expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toMatchObject([
+      { _id: welcome!._id, person_id: targetId, due_date: "2026-09-22", status: "open" },
+    ]);
+  });
+
+  it("moves completed welcome history without opening a replacement for an attended commitment", async () => {
+    const { t, owner, ids, sourceId, targetId, merge, visit } = await mergeFixture();
+    await owner.mutation(api.crm.recordCommitment, {
+      personId: sourceId, leaderId: ids.leader, gatheringType: "sunday_service", gatheringDate: "2026-09-20", response: "yes",
+    });
+    await visit(sourceId, "2026-09-20");
+    const welcome = await t.run(ctx => ctx.db.query("follow_up_tasks").unique());
+    await t.run(ctx => ctx.db.patch(welcome!._id, { status: "completed", outcome: "welcomed" }));
+    await merge();
+    expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toMatchObject([
+      { _id: welcome!._id, person_id: targetId, status: "completed", outcome: "welcomed" },
+    ]);
+    expect(await t.run(ctx => ctx.db.get(targetId))).toMatchObject({ promises_kept: 1 });
+  });
+
+  it("recognises a real group visit on a contact without inventing membership", async () => {
+    const { t, owner, sourceId, targetId, merge } = await mergeFixture();
+    await t.run(ctx => ctx.db.patch(targetId, { member_status: "contact" }));
+    await owner.mutation(api.meetings.record, {
+      meeting_date: "2026-09-22", meeting_type: "bacenta", markComplete: true, unnamed_guests_count: 0,
+      attendanceData: [{ person_id: sourceId, first_timer: true }],
+    });
+    await merge();
+    const person = await t.run(ctx => ctx.db.get(targetId));
+    expect(person).toMatchObject({ member_status: "guest", first_visit_date: "2026-09-22" });
+    expect(person!.membership_date).toBeUndefined();
+    expect(await t.run(ctx => ctx.db.query("meeting_attendance").unique())).toMatchObject({ person_id: targetId, first_timer: true });
+  });
+
+  it("keeps membership and an earlier manual visit when a guest's check-in moves", async () => {
+    const { t, sourceId, targetId, merge, visit } = await mergeFixture();
+    const profile = { member_status: "member", membership_date: "2026-09-01", first_visit_date: "2026-05-10" };
+    await t.run(ctx => ctx.db.patch(targetId, profile));
+    const service = await visit(sourceId, "2026-09-27");
+    await merge();
+    expect(await t.run(ctx => ctx.db.get(targetId))).toMatchObject(profile);
+    expect(await t.run(ctx => ctx.db.query("attendance").unique())).toMatchObject({ first_timer: false });
+    expect(await t.run(ctx => ctx.db.get(service!._id))).toMatchObject({
+      total_attendance: 3, guests_count: 1, unnamed_attendance_count: 2, unnamed_guests_count: 1,
+    });
+  });
+
+  it.each(["confirmed first visits", "open welcomes"])("requires review for conflicting %s", async conflict => {
+    const { t, owner, ids, sourceId, targetId, preview, merge, visit } = await mergeFixture();
+    const explicit = conflict === "confirmed first visits";
+    for (const [personId, day] of [[sourceId, "2026-09-20"], [targetId, "2026-09-27"]] as const) {
+      if (!explicit) await owner.mutation(api.crm.recordCommitment, {
+        personId, leaderId: ids.leader, gatheringType: "sunday_service", gatheringDate: day, response: "yes",
+      });
+      await visit(personId, day, explicit);
+    }
+    const review = await preview();
+    expect(review.canMerge).toBe(false);
+    expect(review.conflictReasons.join(" ")).toMatch(explicit ? /confirmed first visit/i : /open welcome/i);
+    await expect(merge()).rejects.toThrow(/manual reconciliation/);
+    expect((await t.run(ctx => ctx.db.get(sourceId)))!.member_status).toBe("guest");
+    expect((await t.run(ctx => ctx.db.query("attendance").collect())).map(row => row.person_id)).toEqual([sourceId, targetId]);
+  });
+
+  const mixedWelcomes = (["completed", "cancelled"] as const).flatMap(status =>
+    ["source", "target"].flatMap(openOn => ["first", "last"].map(openCreated => ({ status, openOn, openCreated }))));
+  it.each(mixedWelcomes)("blocks a $status welcome paired with an open one on the $openOn created $openCreated", async ({
+    status, openOn, openCreated,
+  }) => {
+    const { t, ids, sourceId, targetId, preview, merge, visit } = await mergeFixture();
+    await visit(sourceId, "2026-09-20");
+    const openId = openOn === "source" ? sourceId : targetId;
+    const otherId = openOn === "source" ? targetId : sourceId;
+    await t.run(async ctx => {
+      const order = openCreated === "first" ? [openId, otherId] : [otherId, openId];
+      for (const person_id of order) {
+        await ctx.db.insert("follow_up_tasks", {
+          person_id, assigned_leader_id: ids.leader, automation_key: "attendance_welcome",
+          task_type: "follow_up", priority: "high", due_date: "2026-09-29", created_at: stamp, updated_at: stamp,
+          ...(person_id === openId ? { status: "open" as const } : { status, outcome: "Reviewed by leader" }),
+        });
+      }
+    });
+    const history = () => t.run(async ctx => ({
+      tasks: await ctx.db.query("follow_up_tasks").collect(),
+      attendance: await ctx.db.query("attendance").collect(),
+      people: await ctx.db.query("people").collect(),
+    }));
+    const before = await history();
+    const review = await preview();
+    expect(review.canMerge).toBe(false);
+    expect(review.conflictReasons.join(" ")).toMatch(/open welcome/i);
+    await expect(merge()).rejects.toThrow(/open welcome/i);
+    expect(await history()).toEqual(before);
+  });
+
+  it("retains completed and cancelled welcomes when neither side has open work", async () => {
+    const { t, ids, sourceId, targetId, merge, visit } = await mergeFixture();
+    await visit(sourceId, "2026-09-20");
+    const before = await t.run(async ctx => {
+      for (const [person_id, status] of [[sourceId, "completed"], [targetId, "cancelled"]] as const) {
+        await ctx.db.insert("follow_up_tasks", {
+          person_id, assigned_leader_id: ids.leader, automation_key: "attendance_welcome", status,
+          task_type: "follow_up", priority: "high", due_date: "2026-09-29", created_at: stamp, updated_at: stamp,
+          outcome: "Reviewed by leader",
+        });
+      }
+      return ctx.db.query("follow_up_tasks").collect();
+    });
+    await merge();
+    expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toEqual(
+      before.map(task => ({ ...task, person_id: targetId })),
+    );
+  });
+
+  it("does not replay the attendance workflow for invitations, absences or cancelled meetings", async () => {
+    const { t, sourceId, targetId, merge, create } = await mergeFixture();
+    const profile = { member_status: "contact", first_visit_date: "2026-06-14", promises_kept: 4, pipeline_stage: "closed" };
+    await t.run(async ctx => {
+      await ctx.db.patch(targetId, profile);
+      for (const status of ["completed", "cancelled"]) {
+        const meeting_id = await ctx.db.insert("meetings", { meeting_date: "2026-08-01", meeting_type: "other", status, created_at: stamp });
+        await ctx.db.insert("meeting_attendance", { meeting_id, person_id: sourceId, status: status === "cancelled" ? "present" : "absent", created_at: stamp });
+      }
+    });
+    await create({ nameUnknown: false, firstName: "Nia", personId: sourceId });
+    await merge();
+    const retained = await t.run(ctx => ctx.db.get(targetId));
+    expect(retained).toMatchObject(profile);
+    expect(retained!.attendance_milestones).toBeUndefined();
+    expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toHaveLength(0);
+  });
+});
