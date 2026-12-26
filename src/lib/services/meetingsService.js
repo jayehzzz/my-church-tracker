@@ -123,6 +123,33 @@ export async function getById(id) {
   }
 }
 
+export async function getForEdit(id) {
+  if (isDemoMode()) {
+    const { data: meeting } = await getById(id);
+    if (!meeting) return unavailable();
+    const { data: rows } = await getAttendees(id);
+    const expectedIds = meeting.attendance_completed_at
+      ? rows.filter(row => row.expected_regular).map(row => row.person_id)
+      : meeting.program?.member_ids ?? [];
+    const ids = new Set([...expectedIds, ...rows.map(row => row.person_id)]);
+    return { data: {
+      readOnly: true, meeting: { ...meeting, _id: meeting.id }, expectedIds,
+      people: mockPeople.filter(person => ids.has(person.id)),
+      attendanceData: rows.map(row => ({
+        person_id: row.person_id, status: row.status || "present", first_timer: Boolean(row.first_timer),
+      })),
+    }, error: null };
+  }
+  const client = getClient();
+  if (!client || !isConvexId(id)) return unavailable();
+  try {
+    const data = await withTimeout(client.query(api.meetings.getForEdit, { id }), 8000);
+    return { data, error: null };
+  } catch (error) {
+    return { data: null, error };
+  }
+}
+
 export async function create(meetingData) {
   const client = getClient();
   if (!client) {
@@ -188,6 +215,7 @@ export async function syncAttendance(
   attendanceData,
   unnamedGuestsCount = 0,
   markComplete = true,
+  expectedRegisterVersion,
 ) {
   const client = getClient();
   if (!client || !isConvexId(meetingId)) {
@@ -245,6 +273,7 @@ export async function syncAttendance(
     const data = await withTimeout(
       client.mutation(api.meetings.syncAttendance, {
         meetingId,
+        expectedRegisterVersion,
         attendanceData,
         unnamedGuestsCount: Math.max(0, Number(unnamedGuestsCount) || 0),
         markComplete,
@@ -348,6 +377,16 @@ export async function getByDateRange(startDate, endDate) {
 }
 
 export async function addAttendee(meetingId, personId) {
+  const client = getClient();
+  if (client) {
+    // A single check-in must not replace the register or reset unnamed guests.
+    try {
+      const data = await withTimeout(client.mutation(api.meetings.addAttendee, { meetingId, personId }));
+      return { data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  }
   const current = await getAttendees(meetingId);
   if (current.error) return current;
   const attendanceData = current.data.map((record) => ({

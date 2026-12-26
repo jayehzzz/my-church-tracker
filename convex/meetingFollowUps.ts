@@ -29,7 +29,14 @@ export const setAbsenceReason = mutationFor("meetingFollowUps:setAbsenceReason")
     if (!row || !["absent", "excused"].includes(row.status || "")) forbidden();
     const reason = args.absenceReason.trim();
     if (reason.length > 500) throw new Error("Keep the attendance reason within 500 characters");
-    await ctx.db.patch(row._id, { absence_reason: reason || undefined });
+    if (row.absence_reason !== (reason || undefined)) {
+      await ctx.db.patch(row._id, { absence_reason: reason || undefined });
+      // Recording a presence clears the absence reason. Invalidate open drafts
+      // without disclosing the reason to leaders who cannot read care notes.
+      const previous = Date.parse(meeting.updated_at || meeting.created_at);
+      const changedAt = Math.max(Date.now(), (previous || 0) + 1);
+      await ctx.db.patch(meeting._id, { updated_at: new Date(changedAt).toISOString() });
+    }
     return await ctx.db.get(row._id);
   },
 });
