@@ -94,6 +94,28 @@ describe("public backend boundaries", () => {
     await expect(t.withIdentity(identity).query(api.access.me, {})).rejects.toThrow(/EMAIL_VERIFICATION_REQUIRED/);
   });
 
+  it("returns just the permitted attendance links and flags in newest-first order", async () => {
+    const { t, as, ids } = await fixture();
+    await t.run(async ctx => {
+      const service_id = await ctx.db.insert("services", { service_date: "2026-09-01", service_type: "sunday", created_at: now });
+      await ctx.db.insert("attendance", { service_id, person_id: ids.outside, gave_tithe: true, created_at: now });
+      await ctx.db.insert("attendance", { service_id, person_id: ids.assigned, first_timer: true, gave_tithe: true, created_at: "2026-09-06T09:00:00Z" });
+    });
+    const read = (name: string) => as(name).query(api.attendance.getRegisterRows, {});
+    const rows = await read("owner");
+    expect(rows.map(row => row.person_id)).toEqual([ids.assigned, ids.outside]);
+    expect(rows[0]).toMatchObject({ first_timer: true, gave_tithe: true });
+    for (const row of rows) {
+      expect(row).not.toHaveProperty("people");
+      expect(row).not.toHaveProperty("services");
+    }
+    expect(await read("leader")).toMatchObject([{ person_id: ids.assigned, first_timer: true }]);
+    expect(JSON.stringify(await read("pastoral"))).not.toMatch(/gave_tithe|notes/);
+    await expect(read("viewer")).rejects.toThrow(/FORBIDDEN/);
+    await t.run(ctx => ctx.db.patch(ids.users.leader, { status: "inactive" }));
+    await expect(read("leader")).rejects.toThrow(/ACCOUNT_NOT_APPROVED/);
+  });
+
   it("hides giving evidence on all assigned-person projections and rejects giving edits", async () => {
     const { t, as, ids } = await fixture();
     await t.run(async ctx => {
