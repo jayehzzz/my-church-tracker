@@ -212,9 +212,11 @@ describe("reviewed merges with split visit history", () => {
     const duplicate = await owner.mutation(api.people.create, { first_name: "Nia", member_status: "guest" });
     const sourceId = duplicate!._id, targetId = ids.guest;
     const preview = () => owner.query(api.people.getMergePreview, { sourceId, targetId });
-    const merge = async () => {
-      const { sourceUpdatedAt, targetUpdatedAt } = await preview();
-      return owner.mutation(api.people.mergeReviewed, { sourceId, targetId, sourceUpdatedAt, targetUpdatedAt });
+    const merge = async (review?: Awaited<ReturnType<typeof preview>>) => {
+      const { sourceUpdatedAt, targetUpdatedAt, relationshipCounts } = review ?? await preview();
+      return owner.mutation(api.people.mergeReviewed, {
+        sourceId, targetId, sourceUpdatedAt, targetUpdatedAt, expectedRelationshipCounts: relationshipCounts,
+      });
     };
     const visit = (person_id: typeof targetId, service_date: string, explicit_first_visit = false) =>
       owner.mutation(api.services.record, {
@@ -266,6 +268,87 @@ describe("reviewed merges with split visit history", () => {
     expect(await t.run(ctx => ctx.db.query("attendance").unique())).toMatchObject({ person_id: attendee });
   });
 
+  it.each(["closed", "paused"])("protects a %s pipeline on either side without attendance", async stage => {
+    for (const side of ["source", "target"]) {
+      const { t, sourceId, targetId, preview, merge } = await mergeFixture();
+      const restricted = side === "source" ? sourceId : targetId;
+      const other = side === "source" ? targetId : sourceId;
+      await t.run(async ctx => {
+        await ctx.db.patch(restricted, { pipeline_stage: stage });
+        await ctx.db.patch(other, { pipeline_stage: "new" });
+      });
+      const review = await preview();
+      expect(review.canMerge).toBe(false);
+      expect(review.conflictReasons.join(" ")).toContain(stage);
+      await expect(merge(review)).rejects.toThrow(stage);
+      expect(await t.run(ctx => ctx.db.get(restricted))).toMatchObject({ pipeline_stage: stage, member_status: "guest" });
+      expect(await t.run(ctx => ctx.db.get(other))).toMatchObject({ pipeline_stage: "new", member_status: "guest" });
+    }
+  });
+
+  it.each(["closed", "paused"])("does not move an open automatic task onto a %s pipeline", async stage => {
+    const { t, ids, sourceId, targetId, preview, merge } = await mergeFixture();
+    const taskId = await t.run(async ctx => {
+      await ctx.db.patch(targetId, { pipeline_stage: stage });
+      return ctx.db.insert("follow_up_tasks", {
+        person_id: sourceId, assigned_leader_id: ids.leader, automation_key: "attendance_welcome", status: "open",
+        task_type: "follow_up", priority: "high", due_date: "2026-09-29", created_at: stamp, updated_at: stamp,
+      });
+    });
+    expect((await preview()).canMerge).toBe(false);
+    await expect(merge()).rejects.toThrow(stage);
+    expect(await t.run(ctx => ctx.db.get(taskId))).toMatchObject({ person_id: sourceId, status: "open" });
+  });
+
+  it.each([
+    { side: "source", restriction: { contact_category: "do_not_contact" } },
+    { side: "target", restriction: { contact_category: "do_not_contact" } },
+    { side: "source", restriction: { is_paused: true } },
+    { side: "target", restriction: { is_paused: true, pipeline_stage: "paused" } },
+  ])("requires review for $restriction on the $side before combining a visit and a promise", async ({ side, restriction }) => {
+    const { t, owner, ids, sourceId, targetId, preview, merge, visit } = await mergeFixture();
+    const restricted = side === "source" ? sourceId : targetId;
+    const other = side === "source" ? targetId : sourceId;
+    await t.run(ctx => ctx.db.patch(restricted, restriction));
+    await visit(restricted, "2026-09-20");
+    const commitment = await owner.mutation(api.crm.recordCommitment, {
+      personId: other, leaderId: ids.leader, gatheringType: "sunday_service", gatheringDate: "2026-09-20", response: "yes",
+    });
+    const review = await preview();
+    expect(review.canMerge).toBe(false);
+    expect(review.conflictReasons.join(" ")).toMatch(/contact restriction/i);
+    await expect(merge(review)).rejects.toThrow(/contact restriction/i);
+    expect(await t.run(ctx => ctx.db.get(restricted))).toMatchObject(restriction);
+    expect(await t.run(ctx => ctx.db.get(commitment!._id))).toMatchObject({ person_id: other, resolution: "pending" });
+    expect(await t.run(ctx => ctx.db.query("attendance").unique())).toMatchObject({ person_id: restricted });
+    expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toHaveLength(0);
+  });
+
+  it("distinguishes a pause from a no-contact request even without attendance", async () => {
+    const { t, sourceId, targetId, preview, merge } = await mergeFixture();
+    await t.run(async ctx => {
+      await ctx.db.patch(sourceId, { contact_category: "do_not_contact" });
+      await ctx.db.patch(targetId, { is_paused: true });
+    });
+    expect((await preview()).canMerge).toBe(false);
+    await expect(merge()).rejects.toThrow(/contact restriction/i);
+  });
+
+  it("rejects a preview when a new invitation changes only the linked records", async () => {
+    const { t, sourceId, targetId, preview, merge, create } = await mergeFixture();
+    const before = await preview();
+    const invitation = await create({ nameUnknown: false, firstName: "Nia", personId: sourceId });
+    const after = await preview();
+    expect(after).toMatchObject({
+      sourceUpdatedAt: before.sourceUpdatedAt, targetUpdatedAt: before.targetUpdatedAt,
+      canMerge: true, relationshipCounts: { guestInvitations: 1 },
+    });
+    await expect(merge(before)).rejects.toThrow(/refresh the merge preview/i);
+    expect((await t.run(ctx => ctx.db.get(invitation!._id)))!.person_id).toBe(sourceId);
+    await merge(after);
+    expect((await t.run(ctx => ctx.db.get(invitation!._id)))!.person_id).toBe(targetId);
+  });
+
   it.each(["pending", "no_show"])("credits a moved %s confirmation against an existing check-in", async resolution => {
     const { t, owner, ids, sourceId, targetId, merge, visit } = await mergeFixture();
     const day = "2026-09-20";
@@ -299,6 +382,53 @@ describe("reviewed merges with split visit history", () => {
     expect(await t.run(ctx => ctx.db.get(commitment!._id))).toMatchObject({ person_id: targetId, resolution: "pending" });
     expect((await t.run(ctx => ctx.db.get(targetId)))!.pipeline_stage).toBe("closed");
     expect(await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).toHaveLength(0);
+  });
+
+  it.each(["source", "target"])("rejects a confirmed first visit on the %s after the other person's check-in", async side => {
+    const { t, sourceId, targetId, preview, merge, visit } = await mergeFixture();
+    const earlier = side === "source" ? targetId : sourceId;
+    const later = side === "source" ? sourceId : targetId;
+    await visit(earlier, "2026-09-20");
+    const service = await visit(later, "2026-09-27", true);
+    const review = await preview();
+    expect(review.canMerge).toBe(false);
+    expect(review.conflictReasons.join(" ")).toMatch(/confirmed first visit/i);
+    await expect(merge(review)).rejects.toThrow(/confirmed first visit/i);
+    expect(await t.run(ctx => ctx.db.query("attendance").collect())).toMatchObject([
+      { person_id: earlier, first_timer: true }, { person_id: later, first_timer: true },
+    ]);
+    expect(await t.run(ctx => ctx.db.query("attendance_visit_evidence").unique())).toMatchObject({
+      person_id: later, service_id: service!._id,
+    });
+  });
+
+  it.each([
+    ["completed", "present", false],
+    ["completed", "absent", true],
+    ["cancelled", "present", true],
+  ] as const)("checks earlier meeting history without a profile date (%s, %s)", async (status, attendance, canMerge) => {
+    const { t, sourceId, targetId, preview, merge, visit } = await mergeFixture();
+    await visit(sourceId, "2026-09-27", true);
+    await t.run(async ctx => {
+      const meeting_id = await ctx.db.insert("meetings", { meeting_date: "2026-09-20", meeting_type: "other", status, created_at: stamp });
+      await ctx.db.insert("meeting_attendance", { meeting_id, person_id: targetId, status: attendance, created_at: stamp });
+    });
+    expect((await preview()).canMerge).toBe(canMerge);
+    if (canMerge) {
+      await merge();
+      expect((await t.run(ctx => ctx.db.get(targetId)))!.first_visit_date).toBe("2026-09-27");
+    } else {
+      await expect(merge()).rejects.toThrow(/confirmed first visit/i);
+    }
+  });
+
+  it("allows an earlier confirmation on the retained person and rebuilds the later derived first", async () => {
+    const { t, sourceId, targetId, merge, visit } = await mergeFixture();
+    await visit(sourceId, "2026-09-27");
+    const earlier = await visit(targetId, "2026-09-20", true);
+    await merge();
+    const rows = await t.run(ctx => ctx.db.query("attendance").collect());
+    expect(rows.filter(row => row.first_timer)).toMatchObject([{ person_id: targetId, service_id: earlier!._id }]);
   });
 
   it("keeps one first timer, repeat guest totals, unnamed counts and one existing welcome", async () => {

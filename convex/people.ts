@@ -4,6 +4,7 @@ import { queryFor, mutationFor, authenticatedUser, forbidden, isAdmin, canViewGi
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { personGatherings, reconcilePerson } from "./lib/attendanceWorkflow";
+import { canFollowUp, isOutreachTask } from "./lib/contactPolicy";
 import { changeInvitation, reconcileGuestInvitations } from "./lib/guestInvitations";
 import {
     assertDate,
@@ -394,11 +395,6 @@ async function mergeSafety(ctx: any, sourceId: any, targetId: any) {
     if (hasSame(sourceReferences.attendance, targetReferences.attendance, (row) => String(row.service_id))) {
         conflicts.push("Both records have attendance for the same service.");
     }
-    // Derived first-timer flags can be rebuilt. Contradictory confirmations require review.
-    const confirmedFirst = (row: Doc<"attendance_visit_evidence">) => row.kind === "explicit_first_visit";
-    if (sourceReferences.visitEvidence.some(confirmedFirst) && targetReferences.visitEvidence.some(confirmedFirst)) {
-        conflicts.push("Both records have a confirmed first visit. Review the visit evidence before merging.");
-    }
     // reconcilePerson acts on the first welcome it finds. Creation order
     // cannot decide whether an open task supersedes earlier welcome history.
     const isWelcome = (task: Doc<"follow_up_tasks">) => task.automation_key === "attendance_welcome";
@@ -411,21 +407,75 @@ async function mergeSafety(ctx: any, sourceId: any, targetId: any) {
 
     // Decide before moving rows, identically for preview and commit. An absence
     // or cancelled meeting is history, but is not evidence of a visit.
-    let reconcileAttendance = (sourceReferences.attendance.length > 0 || sourceReferences.meetingAttendance.length > 0)
-        && (await personGatherings(ctx, sourceId)).length > 0;
+    const sourceEvents = sourceReferences.attendance.length || sourceReferences.meetingAttendance.length
+        ? await personGatherings(ctx, sourceId) : [];
+    const confirmedFirst = (row: Doc<"attendance_visit_evidence">) => row.kind === "explicit_first_visit";
+    const sourceFirst = sourceReferences.visitEvidence.filter(confirmedFirst);
+    const targetFirst = targetReferences.visitEvidence.filter(confirmedFirst);
+    const confirmedServices = new Set([...sourceFirst, ...targetFirst].map(row => row.service_id));
+    const targetEvents = confirmedServices.size || (!sourceEvents.length && sourceReferences.commitments.length)
+        ? await personGatherings(ctx, targetId) : [];
+
+    // First-timer flags are derived, but a confirmation survives reconciliation.
+    // Use the same chronological, present-only gatherings as reconcilePerson.
+    if (sourceFirst.length && targetFirst.length) {
+        conflicts.push("Both records have a confirmed first visit. Review the visit evidence before merging.");
+    } else if (confirmedServices.size > 1) {
+        conflicts.push("One record has multiple confirmed first visits. Review the visit evidence before merging.");
+    } else if (confirmedServices.size) {
+        const confirmed = await ctx.db.get((sourceFirst[0] ?? targetFirst[0]).service_id);
+        const firstDates = [sourceEvents[0]?.date, targetEvents[0]?.date, source.first_visit_date, target.first_visit_date];
+        if (confirmed && firstDates.some(date => date && date < confirmed.service_date)) {
+            conflicts.push("An earlier visit conflicts with the confirmed first visit. Review the visit evidence before merging.");
+        }
+    }
+
+    let reconcileAttendance = sourceEvents.length > 0;
     if (!reconcileAttendance && sourceReferences.commitments.length) {
         // The check-in may already belong to the retained person. Leave the
         // final decision about ambiguous gatherings to reconcilePerson.
-        const events = await personGatherings(ctx, targetId);
         reconcileAttendance = sourceReferences.commitments.some((c: Doc<"gathering_commitments">) =>
             c.response === "yes" && !c.entered_in_error && c.resolution !== "cancelled" &&
-            events.some(event => event.date === c.gathering_date &&
+            targetEvents.some(event => event.date === c.gathering_date &&
                 (event.type === c.gathering_type || (event.sunday && c.gathering_type === "sunday_service"))));
     }
+    // The retained profile controls future outreach, even when this merge moves no visits.
+    const restrictedCategory = (person: Doc<"people">) =>
+        ["do_not_contact", "wrong_number", "has_church"].includes(person.contact_category ?? "")
+            ? person.contact_category : undefined;
+    const movingOutreach = sourceReferences.tasks.some((task: Doc<"follow_up_tasks">) =>
+        task.status === "open" && isOutreachTask(task));
+    const targetRestriction = restrictedCategory(target);
+    if (restrictedCategory(source) !== targetRestriction ||
+        (source.is_paused === true) !== (target.is_paused === true) ||
+        (source.is_paused && source.resume_date !== target.resume_date) ||
+        (movingOutreach && (target.is_paused || targetRestriction)) ||
+        (reconcileAttendance && canFollowUp(target) && (targetRestriction || !canFollowUp(source)))) {
+        conflicts.push("Review contact restrictions before merging. Check the contact category, paused follow-up and open outreach.");
+    }
+
     // canFollowUp permits closed profiles. Replaying attendance could overwrite
     // a deliberate closure and schedule a welcome, even with no open tasks.
-    if (reconcileAttendance && (target.pipeline_stage === "closed" || source.pipeline_stage === "closed")) {
+    const sourceClosed = source.pipeline_stage === "closed";
+    const targetClosed = target.pipeline_stage === "closed";
+    if (reconcileAttendance && (targetClosed || sourceClosed)) {
         conflicts.push("Follow-up is closed on one record. Review the closure before merging attendance.");
+    } else if (sourceClosed || targetClosed) {
+        // A retained closure can absorb passive history or an unrelated promise
+        // without replaying attendance. Never discard a closure or move open work.
+        const passiveHistory = !source.pipeline_stage && countReferences(sourceReferences) > 0;
+        const pendingPromise = source.pipeline_stage === "promised" &&
+            sourceReferences.commitments.some((c: Doc<"gathering_commitments">) =>
+                c.response === "yes" && c.resolution === "pending" && !c.entered_in_error);
+        const activeOwner = sourceReferences.assignments.some((row: Doc<"follow_up_assignments">) => row.status === "active");
+        if (movingOutreach || !targetClosed || (!sourceClosed && (activeOwner || (!passiveHistory && !pendingPromise)))) {
+            conflicts.push("Follow-up is closed on one record. Review the closure before merging.");
+        }
+    }
+    const sourcePaused = source.pipeline_stage === "paused";
+    const targetPaused = target.pipeline_stage === "paused";
+    if (sourcePaused !== targetPaused || (targetPaused && (movingOutreach || (reconcileAttendance && !target.is_paused)))) {
+        conflicts.push("Follow-up is paused. Review the contact restriction before merging.");
     }
 
     if (hasSame(sourceReferences.meetingAttendance, targetReferences.meetingAttendance, (row) => String(row.meeting_id))) {
@@ -483,7 +533,8 @@ async function mergeSafety(ctx: any, sourceId: any, targetId: any) {
         tasksCompletedBySource,
         conflicts,
         counts: Object.fromEntries(
-            Object.entries(sourceReferences).map(([name, records]) => [name, (records as any[]).length]),
+            Object.entries({ ...sourceReferences, assignmentsCreatedBySource, tasksCreatedBySource, tasksCompletedBySource })
+                .map(([name, records]) => [name, (records as any[]).length]),
         ),
     };
 }
@@ -511,12 +562,17 @@ export const mergeReviewed = mutationFor("people:mergeReviewed")({
         targetId: v.id("people"),
         sourceUpdatedAt: v.string(),
         targetUpdatedAt: v.string(),
+        expectedRelationshipCounts: v.optional(v.record(v.string(), v.number())),
     },
     handler: async (ctx, args) => {
         const review = await mergeSafety(ctx, args.sourceId, args.targetId);
+        // Linked records can change independently of the two profile timestamps.
+        const expected = args.expectedRelationshipCounts;
         if (
             review.source.updated_at !== args.sourceUpdatedAt ||
-            review.target.updated_at !== args.targetUpdatedAt
+            review.target.updated_at !== args.targetUpdatedAt ||
+            (expected && (Object.keys(expected).length !== Object.keys(review.counts).length ||
+                Object.entries(review.counts).some(([key, count]) => expected[key] !== count)))
         ) {
             throw new Error("The records changed after this review. Refresh the merge preview before continuing.");
         }
