@@ -173,6 +173,61 @@ describe("authoritative attendance transactions", () => {
             expect((await t.run(ctx => ctx.db.query("follow_up_tasks").collect())).filter(t => t.automation_key === "attendance_welcome")).toHaveLength(1);
         }
     });
+    it("protects a CRM check-in from a stale service edit and allows a reviewed correction", async () => {
+        const { t, owner, ids, service, commitment } = await fixture();
+        const c = await commitment();
+        const id = (await service())!._id;
+        const draft = await owner.query(api.services.getForEdit, { id });
+        await owner.mutation(api.crm.resolveCommitment, { commitmentId: c!._id, resolution: "attended" });
+        await expect(service({ id, total_attendance: 5, attendanceData: draft.attendanceData,
+            expectedRegisterVersion: draft.version })).rejects.toThrow(/Cancel and reopen/);
+        expect(await t.run(ctx => ctx.db.get(c!._id))).toMatchObject({ resolution: "attended", service_id: id });
+        expect(await t.run(ctx => ctx.db.get(ids.person))).toMatchObject({ first_visit_date: "2026-08-02" });
+        expect(await t.run(ctx => ctx.db.get(id))).toMatchObject({ total_attendance: 1, unnamed_attendance_count: 0 });
+        const fresh = await owner.query(api.services.getForEdit, { id });
+        expect(fresh.attendanceData).toMatchObject([{ person_id: ids.person }]);
+        const corrected = await service({ id, expectedRegisterVersion: fresh.version, total_attendance: 5 });
+        expect(corrected).toMatchObject({ total_attendance: 5, unnamed_attendance_count: 5, individuals: [] });
+        expect(await t.run(ctx => ctx.db.get(c!._id))).toMatchObject({ resolution: "no_show" });
+    });
+    it("guards saved headcounts independently of named rows and rejects a delayed edit retry", async () => {
+        const { owner, service } = await fixture();
+        const id = (await service({ request_id: "create", total_attendance: 7 }))!._id;
+        const draft = await owner.query(api.services.getForEdit, { id });
+        const edit = { id, expectedRegisterVersion: draft.version, total_attendance: 9, guests_count: 2 };
+        await service(edit);
+        const latest = await owner.query(api.services.getForEdit, { id });
+        await service({ id, expectedRegisterVersion: latest.version, total_attendance: 10, guests_count: 2 });
+        await expect(service(edit)).rejects.toThrow(/service changed/);
+        expect(await service({ request_id: "create" })).toMatchObject({
+            _id: id, total_attendance: 10, unnamed_attendance_count: 10, guests_count: 2, unnamed_guests_count: 2,
+        });
+    });
+    it("detects changed per-person flags even when every aggregate and attendee stays the same", async () => {
+        const { owner, ids, service } = await fixture();
+        const totals = { total_attendance: 2, guests_count: 1, tithers_count: 1 };
+        const guest = checkin(ids.person);
+        const leader = { ...checkin(ids.leader), first_timer: false };
+        const id = (await service({ ...totals, attendanceData: [{ ...guest, gave_tithe: true }, leader] }))!._id;
+        const draft = await owner.query(api.services.getForEdit, { id });
+        await service({ id, ...totals, attendanceData: [guest, { ...leader, gave_tithe: true }] });
+        await expect(service({ id, ...totals, expectedRegisterVersion: draft.version,
+            attendanceData: draft.attendanceData })).rejects.toThrow(/service changed/);
+        const fresh = await owner.query(api.services.getForEdit, { id });
+        expect(fresh.attendanceData).toContainEqual(expect.objectContaining({ person_id: ids.leader, gave_tithe: true }));
+        expect(fresh.version).toMatch(/^[a-f0-9]{64}$/);
+    });
+    it("does not expose protected flags or the edit version without giving access", async () => {
+        const { owner, ids, t, service } = await fixture();
+        const id = (await service({ total_attendance: 1, guests_count: 1, tithers_count: 1,
+            attendanceData: [{ ...checkin(ids.person), gave_tithe: true }] }))!._id;
+        await t.run(async ctx => {
+            const account = await ctx.db.query("crm_users").unique();
+            await ctx.db.patch(account!._id, { can_view_giving: false });
+        });
+        await expect(owner.query(api.services.getForEdit, { id })).rejects.toThrow(/FORBIDDEN/);
+        expect(JSON.stringify(await owner.query(api.services.getById, { id }))).not.toMatch(/gave_tithe|tithers_count|version/);
+    });
     it("keeps unnamed headcounts and expected plans separate, reconciles date corrections/removals", async () => {
         const { t, owner, ids, service, commitment } = await fixture();
         await t.run(ctx => ctx.db.patch(ids.person, { member_status: "member" }));
