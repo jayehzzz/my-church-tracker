@@ -28,11 +28,11 @@
   /**
    * Import filter store for initialization and persistence
    */
-  import { filterStore } from "$lib/stores/filterStore";
-  import { onMount } from "svelte";
+  import { filterStore, periodURL } from "$lib/stores/filterStore";
+  import { onDestroy } from "svelte";
   import { browser } from "$app/environment";
   import { page } from '$app/state';
-  import { goto } from '$app/navigation';
+  import { afterNavigate, goto, replaceState } from '$app/navigation';
   import { session } from '$lib/auth/session.js';
 
   /**
@@ -40,27 +40,36 @@
    */
   let { children } = $props();
 
-  /**
-   * Initialize filters on mount
-   * Priority: URL params > localStorage > defaults
-   */
-  onMount(() => {
-    // Initialize filter state from URL or localStorage
-    filterStore.initialize();
-  });
+  const periodRoutes = new Set(['/', '/reports', '/services', '/meetings', '/visitation', '/evangelism']);
+  let invalidPeriod = $state(false);
+  let firstPeriodPage = true;
+  let stopSync;
 
-  /**
-   * Subscribe to filter changes and sync to URL/localStorage
-   * Using $effect for reactive side effects in Svelte 5
-   */
-  $effect(() => {
-    if (browser && $filterStore) {
-      // Sync to URL for shareable links
-      filterStore.syncToURL();
-      // Save to localStorage for persistence across sessions
-      filterStore.saveToStorage();
-    }
+  function syncPeriod() {
+    firstPeriodPage = false;
+    stopSync = filterStore.subscribe(period => {
+      filterStore.saveToStorage(period);
+      const url = periodURL(window.location.href, period);
+      if (url.href !== window.location.href) void replaceState(url, page.state);
+    });
+  }
+
+  // Read the visible history entry (including shallow replacements) before subscribing.
+  // replaceState itself does not trigger afterNavigate.
+  afterNavigate(() => {
+    stopSync?.();
+    invalidPeriod = false;
+    if (!periodRoutes.has(page.route.id)) return;
+    invalidPeriod = !filterStore.initialize({ useStorage: firstPeriodPage });
+    if (!invalidPeriod) syncPeriod();
   });
+  onDestroy(() => stopSync?.());
+
+  function useThisMonth() {
+    filterStore.reset();
+    invalidPeriod = false;
+    syncPeriod();
+  }
 
   const leaderRouteAllowed = $derived(
     page.url.pathname === '/my-bacenta'
@@ -110,6 +119,11 @@
   <AuthGate>
     {#if $session.status === 'authenticated' && $session.user?.role === 'leader' && !leaderRouteAllowed}
       <main class="p-6 text-sm text-muted-foreground" role="status">Opening My Bacenta…</main>
+    {:else if invalidPeriod}
+      <main class="mx-auto max-w-lg p-6">
+        <p role="alert">This link has an incomplete or invalid date range. Open this month, then choose the period you need.</p>
+        <button class="mt-4 rounded-lg bg-primary px-4 py-2 text-primary-foreground" onclick={useThisMonth}>Open this month</button>
+      </main>
     {:else}
       {@render children?.()}
     {/if}

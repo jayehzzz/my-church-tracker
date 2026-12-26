@@ -113,3 +113,8 @@ describe("reporting definitions", () => {
     });
   });
 });
+
+it("keeps meeting calendar dates in the CSV even west of UTC", () => {
+  const csv = dataToCSV([{ meeting_date: "2026-09-01" }], exportColumns.meetings);
+  expect(csv).toContain("09/01/2026");
+});
