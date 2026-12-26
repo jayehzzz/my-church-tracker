@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/svelte';
 import { writable } from 'svelte/store';
 vi.mock('$app/navigation', () => ({ goto: vi.fn(), replaceState: vi.fn(), beforeNavigate: vi.fn(), afterNavigate: vi.fn() }));
 vi.mock('svelte/transition', () => ({ fade: () => ({}), fly: () => ({}), scale: () => ({}) }));
@@ -9,8 +9,13 @@ vi.mock('$lib/auth/session.js', () => ({ session: writable({ status: 'authentica
 vi.mock('$lib/stores/filterStore.js', () => ({ dateRange: writable({ label: 'July–September', startDate: '2026-07-01', endDate: '2026-09-30' }) }));
 vi.mock('$lib/services/peopleService.js', () => ({ getAll: async () => ({ data: [], error: null }), formatJourneyStatus: () => 'Member' }));
 vi.mock('$lib/services/evangelismService.js', () => ({ getAll: async () => ({ data: [{ id: 'old', first_name: 'Early', contact_date: '2026-07-04' }, { id: 'joined', first_name: 'Joined', contact_date: '2026-09-09', member_status: 'member' }], error: null }) }));
-vi.mock('$lib/services/servicesService.js', () => ({ getAll: async () => ({ data: [], error: null }) }));
-vi.mock('$lib/services/meetingsService.js', () => ({ getAll: async () => ({ data: [], error: null }) }));
+vi.mock('$lib/services/servicesService.js', () => ({ getAll: async () => ({ data: [
+  { id: 'service', service_date: '2026-09-06', sermon_topic: 'Sunday sermon', total_attendance: 31 },
+], error: null }) }));
+vi.mock('$lib/services/meetingsService.js', () => ({ getAll: async () => ({ data: [
+  { id: 'held', title: 'Friday prayer', meeting_date: '2026-09-04', status: 'completed', category: 'prayer', duration_minutes: 90, leaders_count: 3, display_attendance_count: 20, attendance_count: 17 },
+  { id: 'future', title: 'Planned meeting', meeting_date: '2026-09-27', status: 'scheduled', total_attendance: 50 },
+], error: null }) }));
 vi.mock('$lib/services/visitationsService.js', () => ({ getAll: async () => ({ data: [], error: null }) }));
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -47,4 +52,28 @@ it('opens Series B average through zero months to exact source and keeps CSV sta
   await waitFor(() => expect(returned.getByRole('dialog', { name: '2026-09 · Reached people who joined' })).toHaveTextContent('2026-09 · Reached people who joined'));
   await waitFor(() => expect(returned.getByLabelText('Records to download').value).toBe(typeBefore));
   await new Promise(resolve => requestAnimationFrame(resolve));
+}, 15000);
+
+it('shows only held meeting evidence when inspecting Meetings total attendance', async () => {
+  vi.setSystemTime(new Date(2026, 8, 24));
+  const { default: Page } = await import('./+page.svelte');
+  const view = render(Page);
+  const summary = await view.findByText('Detailed report metrics and comparisons');
+  await fireEvent.click(summary);
+  const details = within(summary.closest('details'));
+  await fireEvent.click(details.getByRole('button', { name: 'Meetings' }));
+
+  const total = details.getByRole('button', { name: 'Inspect Total Attendance' });
+  expect(total).toHaveTextContent('20');
+  expect(details.getByRole('button', { name: 'Inspect Avg per Meeting' })).toHaveTextContent('20');
+  expect(details.getByRole('button', { name: 'Inspect Leaders Attended' })).toHaveTextContent('3');
+  expect(details.getByRole('button', { name: 'Inspect Prayer Hours' })).toHaveTextContent('1.5');
+  await fireEvent.click(total);
+
+  const dialog = view.getByRole('dialog');
+  expect(dialog).toHaveTextContent('20 from 1 matching record');
+  expect(dialog).toHaveAccessibleName('Meeting attendance');
+  expect(dialog).toHaveTextContent('Friday prayer');
+  expect(dialog).not.toHaveTextContent('Sunday sermon');
+  expect(dialog).not.toHaveTextContent('Planned meeting');
 }, 15000);

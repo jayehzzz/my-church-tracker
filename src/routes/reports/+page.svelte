@@ -37,10 +37,7 @@
         hasOpenCareFollowUp,
         hasOutreachSalvation,
         isCompletedService,
-        isHeldMeeting,
         isWithinReportingRange,
-        meetingAttendance,
-        prayerHours,
         todayDate,
     } from "$lib/utils/reportingMetrics";
     import { isDemoMode } from "$lib/convex";
@@ -90,11 +87,6 @@
     const filteredServices = $derived(() => {
         const range = $dateRange;
         return services.filter((s) => isWithinReportingRange(s.service_date, range) && isCompletedService(s));
-    });
-
-    const filteredMeetings = $derived(() => {
-        const range = $dateRange;
-        return meetings.filter((m) => isWithinReportingRange(m.meeting_date, range) && isHeldMeeting(m));
     });
 
     const filteredVisitations = $derived(() => {
@@ -682,6 +674,9 @@
 
         <!-- Meetings Tab -->
         {#if activeTab === "meetings"}
+            {@const attendance = metric('meetingAttendance')}
+            {@const prayer = metric('prayerHours')}
+            {@const leaders = metric('leadersAttended')}
             <FullscreenWrapper title="Meetings report">{#snippet filters()}<FilterBar compact />{/snippet}<div class="card-base">
                 <div class="flex flex-wrap items-center justify-between gap-3 mb-4 pr-12">
                     <h3 class="text-lg font-semibold text-foreground">
@@ -705,45 +700,39 @@
                     </Button>
                 </div>
                 <p class="text-sm text-muted-foreground mb-4">
-                    {filteredMeetings().length} held meetings in selected period
+                    {attendance.denominator} held meetings in selected period
                 </p>
                 <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                    <button type="button" class="w-full p-3 bg-secondary/30 rounded-lg text-left" onclick={() => inspect('prayerHours', 'total')} aria-label="Inspect Prayer Hours">
+                    <button type="button" class="w-full p-3 bg-secondary/30 rounded-lg text-left" onclick={() => inspect(prayer.key)} aria-label="Inspect Prayer Hours">
                         <p class="text-xs text-muted-foreground">
                             Prayer Hours
                         </p>
                         <p class="text-xl font-semibold text-foreground">
-                            {prayerHours(filteredMeetings())}
+                            {prayer.displayTotal}
                         </p>
                     </button>
-                    <button type="button" class="w-full p-3 bg-secondary/30 rounded-lg text-left" onclick={() => inspect('attendance', 'total')} aria-label="Inspect Total Attendance">
+                    <button type="button" class="w-full p-3 bg-secondary/30 rounded-lg text-left" onclick={() => inspect(attendance.key)} aria-label="Inspect Total Attendance">
                         <p class="text-xs text-muted-foreground">
                             Total Attendance
                         </p>
                         <p class="text-xl font-semibold text-foreground">
-                            {filteredMeetings().reduce(
-                                (sum, m) => sum + meetingAttendance(m),
-                                0,
-                            )}
+                            {attendance.total}
                         </p>
                     </button>
-                    <button type="button" class="w-full p-3 bg-secondary/30 rounded-lg text-left" onclick={() => inspect('leadersAttended', 'total')} aria-label="Inspect Leaders Attended">
+                    <button type="button" class="w-full p-3 bg-secondary/30 rounded-lg text-left" onclick={() => inspect(leaders.key)} aria-label="Inspect Leaders Attended">
                         <p class="text-xs text-muted-foreground">
                             Leaders Attended
                         </p>
                         <p class="text-xl font-semibold text-success">
-                            {filteredMeetings().reduce(
-                                (sum, m) => sum + (m.leaders_count || 0),
-                                0,
-                            )}
+                            {leaders.total}
                         </p>
                     </button>
-                    <button type="button" class="w-full p-3 bg-secondary/30 rounded-lg text-left" onclick={() => inspect('meetingAttendance', 'average')} aria-label="Inspect Avg per Meeting">
+                    <button type="button" class="w-full p-3 bg-secondary/30 rounded-lg text-left" onclick={() => inspect(attendance.key, 'average')} aria-label="Inspect Avg per Meeting">
                         <p class="text-xs text-muted-foreground">
                             Avg per Meeting
                         </p>
                         <p class="text-xl font-semibold text-foreground">
-                            {metric('meetingAttendance')?.average == null ? 'Unavailable' : Math.round(metric('meetingAttendance').total / metric('meetingAttendance').denominator)}
+                            {attendance.average == null ? 'Unavailable' : Math.round(attendance.total / attendance.denominator)}
                         </p>
                     </button>
                 </div>
