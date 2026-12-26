@@ -70,14 +70,14 @@ function percentChange(current, previous) {
  * Church-health metrics for the selected reporting period, including a
  * like-for-like comparison with the immediately preceding period.
  */
-export async function getDashboardKPIs(dateRange) {
+export async function getDashboardKPIs(dateRange, allServicesRequest) {
   const prior = previousRange(dateRange);
   const hasRange = dateRange?.startDate && dateRange?.endDate;
 
   const [currentResult, previousResult, attendanceResult, peopleResult, journeyResult] = await Promise.all([
     hasRange
       ? servicesService.getByDateRange(dateRange.startDate, dateRange.endDate)
-      : servicesService.getAll(),
+      : allServicesRequest ?? servicesService.getAll(),
     prior
       ? servicesService.getByDateRange(prior.startDate, prior.endDate)
       : Promise.resolve({ data: [] }),
@@ -166,15 +166,23 @@ export async function getDashboardKPIs(dateRange) {
   };
 }
 
-// Reuse this refresh's sources only. A later refresh (or a different user)
-// must always load fresh data. Only an empty period needs a fallback read.
-export async function getDashboardOverview(dateRange) {
-  const result = await getDashboardKPIs(dateRange);
-  const chart = await attendanceChart(dateRange, result.sources);
+// The feed always needs all services. Share its request only within this refresh.
+export async function getDashboardData(dateRange) {
+  const allServicesRequest = servicesService.getAll();
+  const [overview, activities] = await Promise.all([
+    getDashboardOverview(dateRange, allServicesRequest),
+    getRecentActivities(50, allServicesRequest),
+  ]);
+  return { ...overview, activities };
+}
+
+export async function getDashboardOverview(dateRange, allServicesRequest) {
+  const result = await getDashboardKPIs(dateRange, allServicesRequest);
+  const chart = await attendanceChart(dateRange, result.sources, allServicesRequest);
   return { ...result, chart };
 }
 
-async function attendanceChart(dateRange, { currentServices, attendanceRows, people }) {
+async function attendanceChart(dateRange, { currentServices, attendanceRows, people }, allServicesRequest) {
   const hasRange = dateRange?.startDate && dateRange?.endDate;
   let services = [...currentServices]
     .sort((a, b) => String(a.service_date).localeCompare(String(b.service_date)));
@@ -183,7 +191,7 @@ async function attendanceChart(dateRange, { currentServices, attendanceRows, peo
   let isFallback = false;
 
   if (!services.length && hasRange) {
-    const allResult = await servicesService.getAll();
+    const allResult = await (allServicesRequest ?? servicesService.getAll());
     if (allResult.error) throw allResult.error;
     services = (allResult.data || [])
       .filter((service) => isCompletedService(service))
@@ -221,11 +229,11 @@ async function attendanceChart(dateRange, { currentServices, attendanceRows, peo
  * Recent completed activity across church domains. Future-dated meetings and
  * services are excluded so they never appear as "1m ago".
  */
-export async function getRecentActivities(limit = 50) {
+export async function getRecentActivities(limit = 50, allServicesRequest) {
   const [evangelismResult, visitationsResult, servicesResult, meetingsResult] = await Promise.all([
     evangelismService.getAll(),
     visitationsService.getAll(),
-    servicesService.getAll(),
+    allServicesRequest ?? servicesService.getAll(),
     meetingsService.getAll(),
   ]);
 
