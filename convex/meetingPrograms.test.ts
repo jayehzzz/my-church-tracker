@@ -31,6 +31,19 @@ async function fixture() {
 }
 
 describe("programme leadership and weekly attendance", () => {
+  it("only adds missing defaults for administrators and keeps archived templates", async () => {
+    const { t, as } = await fixture();
+    await expect(as("a").mutation(api.meetingPrograms.ensureDefaults, {})).rejects.toThrow(/FORBIDDEN/);
+    const { created } = await as("owner").mutation(api.meetingPrograms.ensureDefaults, {});
+    expect(created).toBeGreaterThan(0);
+    const programs = () => t.run(ctx => ctx.db.query("meeting_programs").collect());
+    const bacenta = (await programs()).find(program => program.code === "bacenta-main")!;
+    await t.run(ctx => ctx.db.patch(bacenta._id, { active: false, name: "Retired" }));
+    const before = await programs();
+    expect(await as("owner").mutation(api.meetingPrograms.ensureDefaults, {})).toEqual({ created: 0 });
+    expect(await programs()).toEqual(before);
+  });
+
   it("scopes leaders to their own bacenta and preserves the dated regular list", async () => {
     const { t, ids, as } = await fixture();
     expect((await as("a").query(api.meetingPrograms.getAll, {})).map(program => program._id)).toEqual([ids.a]);
