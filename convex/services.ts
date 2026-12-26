@@ -1,18 +1,21 @@
-import { queryFor, mutationFor } from "./lib/security";
+import type { QueryCtx } from "./_generated/server";
+import type { Doc, Id } from "./_generated/dataModel";
+import { authenticatedUser, canViewGiving, forbidden, queryFor, mutationFor } from "./lib/security";
 import { actualDate, confirmExplicitFirstVisit, date, deleteGathering, prepareServiceCounts, reconcileServiceCounts, serviceRows, syncServiceAttendance } from "./lib/attendanceWorkflow";
 
 import { v, ConvexError } from "convex/values";
 
-async function servicePhotoReferences(ctx: any, serviceId: any) {
+async function servicePhotoReferences(ctx: QueryCtx, serviceId: Id<"services">, requireAll = false) {
     const photos = await ctx.db.query("service_photos")
-        .withIndex("by_service", (q: any) => q.eq("service_id", serviceId))
+        .withIndex("by_service", q => q.eq("service_id", serviceId))
         .collect();
-    const entries = await Promise.all(photos.map(async (photo: any) => ({
+    const entries = await Promise.all(photos.map(async photo => ({
         id: photo._id,
         url: await ctx.storage.getUrl(photo.storage_id),
     })));
-    const available = entries.filter((entry: any) => entry.url);
-    return { ids: available.map((entry: any) => entry.id), urls: available.map((entry: any) => entry.url) };
+    const available = entries.filter(entry => entry.url);
+    if (requireAll && available.length !== entries.length) throw new ConvexError("A saved service photo could not be loaded.");
+    return { ids: available.map(entry => entry.id), urls: available.map(entry => entry.url) };
 }
 
 async function enrichService(ctx: any, service: any, attendance: any[], personCache?: Map<string, Promise<any>>) {
@@ -73,6 +76,53 @@ export const getById = queryFor("services:getById")({
             .withIndex("by_service", (q) => q.eq("service_id", args.id))
             .collect();
         return await enrichService(ctx, service, attendance);
+    },
+});
+
+// Compare what an editor could overwrite, independent of row order, timestamps
+// and temporary photo URLs. Explicit first visits live outside attendance rows.
+async function editRegister(ctx: QueryCtx, service: Doc<"services">, photoIds: Id<"service_photos">[]) {
+    const rows = await serviceRows(ctx, service._id);
+    const attendanceData = await Promise.all(rows.map(async row => {
+        const evidence = await ctx.db.query("attendance_visit_evidence")
+            .withIndex("by_person", q => q.eq("person_id", row.person_id)).collect();
+        return {
+            person_id: row.person_id,
+            first_timer: Boolean(row.first_timer),
+            gave_tithe: Boolean(row.gave_tithe),
+            made_salvation_decision: Boolean(row.made_salvation_decision),
+            explicit_first_visit: evidence.some(e => e.service_id === service._id && e.kind === "explicit_first_visit"),
+        };
+    }));
+    const contents = JSON.stringify([
+        service._id, service.service_date, service.service_type, service.service_time, service.location,
+        service.sermon_topic, service.sermon_speaker, authenticatedUser(ctx).can_view_confidential ? service.notes : null,
+        service.total_attendance, service.guests_count, service.salvation_decisions, service.tithers_count,
+        service.unnamed_attendance_count, service.unnamed_guests_count, service.unnamed_decisions_count, service.unnamed_tithers_count,
+        photoIds.slice().sort(), attendanceData.map(row => JSON.stringify(row)).sort(),
+    ]);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(contents));
+    const version = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+    return { attendanceData, version };
+}
+
+// Only the full editor needs this snapshot. Never put attendance flags or a
+// digest of restricted giving data on the shared service list.
+export const getForEdit = queryFor("services:getForEdit")({
+    args: { id: v.id("services") },
+    handler: async (ctx, { id }) => {
+        if (!canViewGiving(authenticatedUser(ctx))) forbidden();
+        const service = await ctx.db.get(id);
+        if (!service) throw new ConvexError("Service not found");
+        const photos = await servicePhotoReferences(ctx, id, true);
+        return {
+            service,
+            photos: [
+                ...(service.photos ?? []).map(url => ({ id: null, url })),
+                ...photos.ids.map((id, index) => ({ id, url: photos.urls[index] })),
+            ],
+            ...await editRegister(ctx, service, photos.ids),
+        };
     },
 });
 
@@ -145,6 +195,7 @@ export const update = mutationFor("services:update")({
 export const record = mutationFor("services:record")({
     args: {
         request_id: v.optional(v.string()),
+        expectedRegisterVersion: v.optional(v.string()),
         id: v.optional(v.id("services")),
         service_date: v.string(),
         service_type: v.string(),
@@ -168,12 +219,22 @@ export const record = mutationFor("services:record")({
         })),
     },
     handler: async (ctx, args) => {
-        const { id, attendanceData, photoIds = [], ...serviceData } = args;
+        const { id, expectedRegisterVersion, attendanceData, photoIds = [], ...serviceData } = args;
         validateServiceDate(serviceData.service_date, serviceData.service_type);
         if (serviceData.total_attendance) actualDate(serviceData.service_date);
         if (!id && args.request_id) {
             const previous = await ctx.db.query("services").filter(q => q.eq(q.field("request_id"), args.request_id)).first();
             if (previous) return await enrichService(ctx, previous, await serviceRows(ctx, previous._id));
+        }
+        const existingPhotos = id ? await ctx.db.query("service_photos")
+            .withIndex("by_service", q => q.eq("service_id", id)).collect() : [];
+        // Older callers omit the version. The Services editor always supplies
+        // one on edits, captured before the user changes selections or totals.
+        if (expectedRegisterVersion !== undefined) {
+            const current = id && await ctx.db.get(id);
+            if (!current || (await editRegister(ctx, current, existingPhotos.map(p => p._id))).version !== expectedRegisterVersion) {
+                throw new ConvexError("This service changed. Cancel and reopen the service to review the latest check-ins and totals before trying again.");
+            }
         }
         let serviceId = id;
         const register = serviceId ? await prepareServiceCounts(ctx, serviceId) : undefined;
@@ -181,9 +242,6 @@ export const record = mutationFor("services:record")({
             await ctx.db.patch(serviceId, { ...serviceData, updated_at: new Date().toISOString() });
         } else serviceId = await ctx.db.insert("services", { ...serviceData, created_at: new Date().toISOString() });
 
-        const existingPhotos = await ctx.db.query("service_photos")
-            .withIndex("by_service", (q) => q.eq("service_id", serviceId))
-            .collect();
         const incomingPhotoIds = new Set(photoIds.map(String));
         for (const photo of existingPhotos) {
             if (!incomingPhotoIds.has(String(photo._id))) {

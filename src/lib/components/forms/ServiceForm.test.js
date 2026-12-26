@@ -4,24 +4,28 @@ import ServiceForm from './ServiceForm.svelte';
 import { suggestedSundayDate } from '$lib/utils/serviceRecording.js';
 import * as followUpCrm from '$lib/services/followUpCrmService.js';
 import * as peopleService from '$lib/services/peopleService';
-import * as attendance from '$lib/services/attendanceService';
 import * as services from '$lib/services/servicesService';
 import * as templates from '$lib/services/serviceTemplatesService.js';
 
 vi.mock('svelte/transition', () => ({ fade: () => ({}), fly: () => ({}), scale: () => ({}) }));
 vi.mock('$lib/services/followUpCrmService.js', () => ({ getDashboard: vi.fn(), saveExpectedGuest: vi.fn() }));
-vi.mock('$lib/services/servicesService', () => ({ record: vi.fn() }));
+vi.mock('$lib/services/servicesService', () => ({ record: vi.fn(), getForEdit: vi.fn() }));
 vi.mock('$lib/services/serviceTemplatesService.js', () => ({ get: vi.fn() }));
 vi.mock('$lib/services/peopleService', () => ({ create: vi.fn(), findDuplicates: vi.fn(async () => ({ data: [] })), getAll: vi.fn(async () => ({ data: [{ id: 'usual', first_name: 'Usual', last_name: 'Guest', member_status: 'guest' }, { id: 'other', first_name: 'Other', last_name: 'Member', member_status: 'member' }] })) }));
-vi.mock('$lib/services/attendanceService', () => ({ getAttendanceHistory: vi.fn(async () => ({ data: {} })), getByService: vi.fn(async () => ({ data: [] })) }));
+vi.mock('$lib/services/attendanceService', () => ({ getAttendanceHistory: vi.fn(async () => ({ data: {} })) }));
+function snapshot(fields = {}, attendanceData = [], version = 'original') {
+  return { data: {
+    service: { _id: 'existing', service_date: '2026-10-11', service_type: 'sunday_service', ...fields },
+    attendanceData, photos: [], version,
+  } };
+}
 afterEach(cleanup);
 beforeEach(() => {
   vi.clearAllMocks();
   templates.get.mockResolvedValue({ data: null });
   followUpCrm.getDashboard.mockReset();
-  attendance.getByService.mockReset();
+  services.getForEdit.mockReset().mockResolvedValue(snapshot());
   followUpCrm.getDashboard.mockResolvedValue({ data: { attendance_forecast: { expected_person_ids: [] } } });
-  attendance.getByService.mockResolvedValue({ data: [] });
   services.record.mockResolvedValue({ data: { id: 'saved' } });
 });
 
@@ -50,9 +54,10 @@ it('loads Sunday setup and keeps the usual list available without checking it in
   expect(view.getByRole('button', { name: 'Other Member Member' })).toBeInTheDocument();
 });
 
-it('keeps an existing service setup when Sunday defaults are changed', () => {
+it('keeps an existing service setup when Sunday defaults are changed', async () => {
+  services.getForEdit.mockResolvedValue(snapshot({ service_time: '08:00', location: 'Original venue' }));
   const view = render(ServiceForm, { isOpen: true, service: { id: 'existing', service_date: '2026-10-04', service_time: '08:00', location: 'Original venue' } });
-  expect(view.getByLabelText('Location')).toHaveValue('Original venue');
+  expect(await view.findByLabelText('Location')).toHaveValue('Original venue');
   expect(view.getByLabelText('Start Time')).toHaveValue('08:00');
   expect(templates.get).not.toHaveBeenCalled();
 });
@@ -65,7 +70,9 @@ it('suggests the next Sunday when the most recent Sunday is already recorded', a
 });
 
 it('keeps an accidental weekday record editable and asks for a Sunday', async () => {
+  services.getForEdit.mockResolvedValue(snapshot({ service_date: '2026-10-12' }));
   const view = render(ServiceForm, { isOpen: true, service: { id: 'existing', service_date: '2026-10-12' } });
+  await view.findByLabelText(/Service Date/);
   await fireEvent.click(view.getByRole('button', { name: /2 Attendance/ }));
   expect(view.getByText('Choose a Sunday for a Sunday service')).toBeInTheDocument();
   await fireEvent.input(view.getByLabelText(/Service Date/), { target: { value: '2026-10-11' } });
@@ -92,16 +99,88 @@ it('preselects the confirmed checklist, allows unticking, and saves only the fin
 });
 
 it('preserves saved actual check-ins when editing instead of applying Sunday confirmations', async () => {
-  attendance.getByService.mockResolvedValue({ data: [{ person_id: 'other', gave_tithe: true }] });
+  services.getForEdit.mockResolvedValue(snapshot({ total_attendance: 8, guests_count: 2, tithers_count: 1, salvation_decisions: 0 },
+    [{ person_id: 'other', gave_tithe: true }]));
   followUpCrm.getDashboard.mockResolvedValue({ data: { attendance_forecast: { expected_person_ids: ['usual'] } } });
-  const view = render(ServiceForm, { isOpen: true, service: { id: 'existing', service_date: '2026-10-11', total_attendance: 1, guests_count: 0, tithers_count: 1 } });
+  const view = render(ServiceForm, { isOpen: true, service: { id: 'existing', service_date: '2026-10-04', total_attendance: 1, guests_count: 0, tithers_count: 0 } });
+  expect(await view.findByLabelText(/Service Date/)).toHaveValue('2026-10-11');
   await fireEvent.click(view.getByRole('button', { name: /2 Attendance/ }));
   expect(await view.findByRole('button', { name: 'Other Member Member' })).toHaveAttribute('aria-pressed', 'true');
   expect(followUpCrm.getDashboard).toHaveBeenCalledWith({ serviceDate: '2026-10-11' });
   expect(view.queryByRole('button', { name: 'Confirmed (0)' })).not.toBeInTheDocument();
   await fireEvent.click(view.getByRole('button', { name: 'Review service', exact: true }));
   await fireEvent.click(view.getByRole('button', { name: 'Save service record', exact: true }));
-  await waitFor(() => expect(services.record).toHaveBeenCalledWith(expect.objectContaining({ id: 'existing', attendanceData: [expect.objectContaining({ person_id: 'other', gave_tithe: true })] })));
+  await waitFor(() => expect(services.record).toHaveBeenCalledWith(expect.objectContaining({
+    id: 'existing', expectedRegisterVersion: 'original', total_attendance: 8, guests_count: 2, tithers_count: 1,
+    salvation_decisions: 0, attendanceData: [expect.objectContaining({ person_id: 'other', gave_tithe: true })],
+  })));
+});
+
+it('keeps a conflicting draft visible and reloads the latest register only on reopening', async () => {
+  const service = { id: 'existing', total_attendance: 0 };
+  const onsave = vi.fn();
+  const message = 'This service changed. Cancel and reopen the service to review the latest check-ins and totals before trying again.';
+  services.record.mockResolvedValueOnce({ error: { data: message } });
+  services.getForEdit.mockResolvedValueOnce(snapshot({ total_attendance: 0 }))
+    .mockResolvedValueOnce(snapshot({ total_attendance: 6 }, [{ person_id: 'other' }], 'fresh'));
+  const view = render(ServiceForm, { isOpen: true, service, onsave });
+  await view.findByLabelText(/Service Date/);
+  await fireEvent.click(view.getByRole('button', { name: /3 Review & save/ }));
+  await fireEvent.input(await view.findByLabelText('Total Attendance'), { target: { value: '5' } });
+  await fireEvent.click(view.getByRole('button', { name: 'Save service record' }));
+  expect(await view.findByRole('alert')).toHaveTextContent(message);
+  expect(view.getByLabelText('Total Attendance')).toHaveValue(5);
+  expect(onsave).not.toHaveBeenCalled();
+  expect(services.getForEdit).toHaveBeenCalledTimes(1);
+  expect(services.record).toHaveBeenCalledWith(expect.objectContaining({ expectedRegisterVersion: 'original', total_attendance: 5 }));
+  expect(services.record.mock.calls[0][0]).not.toHaveProperty('request_id');
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  try {
+    await fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
+    expect(confirm).toHaveBeenCalled();
+  } finally {
+    confirm.mockRestore();
+  }
+  await view.rerender({ isOpen: true, service, onsave });
+  await view.findByLabelText(/Service Date/);
+  await fireEvent.click(view.getByRole('button', { name: /3 Review & save/ }));
+  expect(await view.findByLabelText('Total Attendance')).toHaveValue(6);
+  await fireEvent.click(view.getByRole('button', { name: 'Save service record' }));
+  await waitFor(() => expect(services.record).toHaveBeenLastCalledWith(expect.objectContaining({
+    expectedRegisterVersion: 'fresh', total_attendance: 6, attendanceData: [expect.objectContaining({ person_id: 'other' })],
+  })));
+});
+
+it('asks before discarding an attendance-only edit and keeps the selection if declined', async () => {
+  services.getForEdit.mockResolvedValue(snapshot({ total_attendance: 2 }, [{ person_id: 'other' }]));
+  const view = render(ServiceForm, { isOpen: true, service: { id: 'existing' } });
+  await view.findByLabelText(/Service Date/);
+  await fireEvent.click(view.getByRole('button', { name: /2 Attendance/ }));
+  const person = await view.findByRole('button', { name: 'Other Member Member' });
+  await fireEvent.click(person);
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  try {
+    await fireEvent.click(view.getByRole('button', { name: 'Cancel' }));
+    expect(confirm).toHaveBeenCalled();
+    expect(person).toHaveAttribute('aria-pressed', 'false');
+    expect(services.record).not.toHaveBeenCalled();
+  } finally {
+    confirm.mockRestore();
+  }
+});
+
+it('blocks an incomplete snapshot and ignores a late response for an earlier service', async () => {
+  const first = Promise.withResolvers();
+  services.getForEdit.mockReturnValueOnce(first.promise).mockResolvedValueOnce(snapshot({ _id: 'second' }, [], ''));
+  const view = render(ServiceForm, { isOpen: true, service: { id: 'existing' } });
+  await waitFor(() => expect(services.getForEdit).toHaveBeenCalledWith('existing'));
+  await view.rerender({ isOpen: true, service: { id: 'second' } });
+  await view.findByRole('button', { name: 'Retry attendance' });
+  first.resolve(snapshot());
+  await fireEvent.click(view.getByRole('button', { name: /3 Review & save/ }));
+  expect(view.getByRole('button', { name: 'Continue to attendance' })).toBeDisabled();
+  expect(view.queryByLabelText(/Service Date/)).not.toBeInTheDocument();
+  expect(services.record).not.toHaveBeenCalled();
 });
 
 it('reloads confirmations for a changed Sunday and clears the earlier draft selection', async () => {
@@ -144,13 +223,16 @@ it('waits for the confirmation checklist before allowing review and save', async
 });
 
 it('blocks saving when existing attendance fails to load and supports retry', async () => {
-  attendance.getByService.mockResolvedValueOnce({ error: new Error('offline') }).mockResolvedValueOnce({ data: [{ person_id: 'other' }] });
+  services.getForEdit.mockResolvedValueOnce({ error: new Error('offline') })
+    .mockResolvedValueOnce(snapshot({}, [{ person_id: 'other' }]));
   const view = render(ServiceForm, { isOpen: true, service: { id: 'existing', service_date: '2026-10-11' } });
   await fireEvent.click(view.getByRole('button', { name: /3 Review & save/ }));
   expect(await view.findByRole('button', { name: 'Retry attendance' })).toBeInTheDocument();
   expect(view.queryByRole('button', { name: 'Save service record' })).not.toBeInTheDocument();
   expect(services.record).not.toHaveBeenCalled();
   await fireEvent.click(view.getByRole('button', { name: 'Retry attendance' }));
+  await view.findByLabelText(/Service Date/);
+  await fireEvent.click(view.getByRole('button', { name: /2 Attendance/ }));
   expect(await view.findByRole('button', { name: 'Other Member Member' })).toHaveAttribute('aria-pressed', 'true');
 });
 
@@ -211,11 +293,12 @@ it('shows tentative guests for the chosen Sunday without preselecting them', asy
 
 it('loads saved attendance even when the directory returns no people', async () => {
   peopleService.getAll.mockResolvedValueOnce({ data: [] });
-  attendance.getByService.mockResolvedValue({ data: [{ person_id: 'saved-person' }] });
+  services.getForEdit.mockResolvedValue(snapshot({}, [{ person_id: 'saved-person' }]));
   const view = render(ServiceForm, { isOpen: true, service: { id: 'existing', service_date: '2026-10-11' } });
+  await view.findByLabelText(/Service Date/);
   await fireEvent.click(view.getByRole('button', { name: /2 Attendance/ }));
   await waitFor(() => expect(view.getByRole('button', { name: 'Review service', exact: true })).toBeEnabled());
-  expect(attendance.getByService).toHaveBeenCalledWith('existing');
+  expect(services.getForEdit).toHaveBeenCalledWith('existing');
   await fireEvent.click(view.getByRole('button', { name: 'Review service', exact: true }));
   await fireEvent.click(view.getByRole('button', { name: 'Save service record', exact: true }));
   await waitFor(() => expect(services.record).toHaveBeenCalledWith(expect.objectContaining({ attendanceData: [expect.objectContaining({ person_id: 'saved-person' })] })));
