@@ -23,7 +23,6 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run test:unit
       - run: npm run test:backend
       - run: npm run check:backend
       - run: npm run test:coverage
