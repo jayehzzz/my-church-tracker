@@ -24,7 +24,7 @@
   import { resolveCommitment, completeTask } from '$lib/services/followUpCrmService.js';
   let state = $state(null), error = $state('');
   let serviceOpen=$state(false), meetingOpen=$state(false), careOpen=$state(false), actualOpen=$state(false);
-  let editingCare=$state(null), newService=$state(false);
+  let editingCare=$state(null), newService=$state(false), editingMeeting=$state(null);
   const mappedPeople = $derived((state?.people || []).map(p => ({...p,id:p._id})));
   const guest = $derived(state?.people.find(p=>p._id===state.ids.person));
   const commitment = $derived(state?.commitments.find(c=>c._id===state.ids.commitment));
@@ -48,7 +48,10 @@
       <button onclick={()=>{newService=false;serviceOpen=true;}}>Edit morning service</button>
       <button onclick={()=>{newService=true;serviceOpen=true;}}>Record Sunday service</button>
       <button onclick={()=>actualOpen=true}>Resolve CRM attendance</button>
-      <button onclick={()=>meetingOpen=true}>Record meeting</button>
+      <button onclick={()=>{editingMeeting=null;meetingOpen=true;}}>Record meeting</button>
+      {#if state.meetings.length}
+        <button onclick={()=>{editingMeeting=state.meetings[0];meetingOpen=true;}}>Edit saved meeting</button>
+      {/if}
       <button onclick={()=>{editingCare=null;careOpen=true;}}>Log care</button>
       {#if state.care.length}
         <button onclick={()=>{editingCare={...state.care[0],id:state.care[0]._id};careOpen=true;}}>Correct care</button>
@@ -74,7 +77,7 @@
     {/if}
     <ExpectedGuests rows={guestRows} serviceDate="2026-10-18" today="2026-10-19" canManage={true} forecast={guestForecast} onChanged={refreshGuests} />
     <ServiceForm bind:isOpen={serviceOpen} service={newService ? null : {...state.services[0],id:state.services[0]._id}} serviceRecords={state.services} onsave={refresh} />
-    <MeetingForm bind:isOpen={meetingOpen} people={mappedPeople} initialOneOff={true} onsave={refresh} />
+    <MeetingForm bind:isOpen={meetingOpen} meeting={editingMeeting} people={mappedPeople} initialOneOff={true} onsave={refresh} />
     <VisitationForm bind:isOpen={careOpen} visitation={editingCare} people={mappedPeople} initialPersonId={state.ids.person} onsave={refresh} />
     <GatheringAttendanceDialog bind:isOpen={actualOpen} gatheringDate="2026-08-02" personName="Browser Guest" onconfirm={resolve} />
   {/if}

@@ -67,7 +67,8 @@ describe("programme leadership and weekly attendance", () => {
     const otherTask = await as("b").mutation(api.meetingFollowUps.createTask, { meetingId: sameDayMeeting!._id, personId: ids.regular, assignedLeaderId: ids.leaderB, dueDate: "2026-09-27" });
     expect(otherTask?.meeting_id).not.toBe(task?.meeting_id);
     expect((await as("a").query(api.meetingFollowUps.getForProgram, { programId: ids.a })).tasks.map(item => item._id)).toEqual([task!._id]);
-    await as("a").mutation(api.meetings.record, { id: meeting!._id, program_id: ids.a, meeting_type: "bacenta", meeting_date: "2026-09-24", attendanceData: [{ person_id: ids.regular, status: "present" }], markComplete: true });
+    const edit = await as("a").query(api.meetings.getForEdit, { id: meeting!._id });
+    await as("a").mutation(api.meetings.record, { id: meeting!._id, expectedRegisterVersion: edit.version, program_id: ids.a, meeting_type: "bacenta", meeting_date: "2026-09-24", attendanceData: [{ person_id: ids.regular, status: "present" }], markComplete: true });
     const [corrected] = await as("a").query(api.meetings.getAttendees, { meetingId: meeting!._id });
     expect(corrected).toMatchObject({ status: "present", expected_regular: true });
     expect((await t.run(ctx => ctx.db.get(corrected._id)))?.absence_reason).toBeUndefined();
@@ -81,7 +82,9 @@ describe("programme leadership and weekly attendance", () => {
     const revoked = await as("a").query(api.meetingFollowUps.getForProgram, { programId: ids.a });
     expect(revoked.rows).toHaveLength(0);
     expect(revoked.tasks).toHaveLength(0);
-    await expect(as("a").mutation(api.meetings.record, { id: meeting!._id, program_id: ids.a, meeting_type: "bacenta", meeting_date: "2026-09-24", attendanceData: [{ person_id: ids.regular, status: "absent" }], markComplete: true })).rejects.toThrow();
+    await expect(as("a").query(api.meetings.getForEdit, { id: meeting!._id })).rejects.toThrow(/full register/);
+    await expect(as("a").mutation(api.meetings.record, { id: meeting!._id, expectedRegisterVersion: edit.version, program_id: ids.a, meeting_type: "bacenta", meeting_date: "2026-09-24", attendanceData: [], markComplete: true })).rejects.toThrow(/full register/);
+    expect((await as("owner").query(api.meetings.getForEdit, { id: meeting!._id })).attendanceData).toMatchObject([{ person_id: ids.regular, status: "present" }]);
   });
 });
 
@@ -117,4 +120,132 @@ it("keeps a leader's own profile read-only even when listed on the roster", asyn
   });
   expect(recorded?.attendee_ids).toContain(ids.leaderA);
   await expect(as("a").mutation(api.evangelism.update, { id: ids.leaderA, first_name: "Changed" })).rejects.toThrow(/FORBIDDEN/);
+});
+
+describe("meeting register edits", () => {
+  const details = { meeting_date: "2026-09-24", meeting_type: "bacenta", markComplete: true };
+
+  it("prevents an old register from erasing a later check-in or its visit evidence", async () => {
+    const { t, as, ids } = await fixture();
+    const owner = as("owner");
+    const payload = { ...details, program_id: ids.a, attendanceData: [], unnamed_guests_count: 2 };
+    const { _id: id } = await owner.mutation(api.meetings.record, payload);
+    await owner.mutation(api.meetings.addAttendee, { meetingId: id, personId: ids.regular });
+    await expect(owner.mutation(api.meetings.record, { ...payload, id })).rejects.toThrow(/reopen/i);
+    await expect(owner.mutation(api.meetings.syncAttendance, {
+      meetingId: id, attendanceData: [], unnamedGuestsCount: 0, markComplete: true,
+    })).rejects.toThrow(/reopen/i);
+    expect((await t.run(ctx => ctx.db.get(ids.regular)))?.first_visit_date).toBe(details.meeting_date);
+    expect(await t.run(ctx => ctx.db.get(id))).toMatchObject({ attendance_count: 3, unnamed_guests_count: 2 });
+  });
+
+  it("rejects stale details and attendance before any edits, then allows a reviewed correction", async () => {
+    const { t, as, ids } = await fixture();
+    const owner = as("owner");
+    const original = { ...details, program_id: ids.a, location: "Hall", unnamed_guests_count: 2, attendanceData: [] };
+    const { _id: id } = await owner.mutation(api.meetings.record, original);
+    const draft = await owner.query(api.meetings.getForEdit, { id });
+    await owner.mutation(api.meetings.addAttendee, { meetingId: id, personId: ids.regular });
+    const saved = () => t.run(async ctx => ({
+      meeting: await ctx.db.get(id), people: await ctx.db.query("people").collect(),
+      rows: await ctx.db.query("meeting_attendance").collect(), audit: await ctx.db.query("security_audit").collect(),
+    }));
+    const before = await saved();
+    const retry = { ...original, id, expectedRegisterVersion: draft.version, location: "Stale" };
+    await expect(owner.mutation(api.meetings.record, retry)).rejects.toThrow(/meeting changed/i);
+    await expect(owner.mutation(api.meetings.syncAttendance, {
+      meetingId: id, expectedRegisterVersion: draft.version, attendanceData: [], unnamedGuestsCount: 0, markComplete: false,
+    })).rejects.toThrow(/meeting changed/i);
+    expect(await saved()).toEqual(before);
+    const fresh = await owner.query(api.meetings.getForEdit, { id });
+    expect(fresh.attendanceData).toMatchObject([{ person_id: ids.regular, status: "present" }]);
+    const corrected = await owner.mutation(api.meetings.record, {
+      ...original, id, expectedRegisterVersion: fresh.version, location: "Chapel",
+    });
+    expect(corrected).toMatchObject({ location: "Chapel", total_attendance: 2, attendee_ids: [] });
+    await expect(owner.mutation(api.meetings.record, retry)).rejects.toThrow(/meeting changed/i);
+  });
+
+  it("detects equal-count swaps and flag changes without relying on a meeting timestamp", async () => {
+    const { t, as, ids } = await fixture();
+    const owner = as("owner");
+    const payload = { ...details, meeting_type: "training", title: "Training", attendanceData: [{ person_id: ids.regular }] };
+    const { _id: id } = await owner.mutation(api.meetings.record, payload);
+    const read = () => owner.query(api.meetings.getForEdit, { id });
+    const row = await t.run(ctx => ctx.db.query("meeting_attendance").unique());
+    const before = await read();
+    await t.run(ctx => ctx.db.patch(row!._id, { person_id: ids.outsider }));
+    const swapped = await read();
+    expect(swapped.meeting).toEqual(before.meeting);
+    expect(swapped.version).not.toBe(before.version);
+    await expect(owner.mutation(api.meetings.record, { ...payload, id, expectedRegisterVersion: before.version })).rejects.toThrow(/meeting changed/i);
+    await t.run(ctx => ctx.db.patch(row!._id, { arrived_late: true, left_early: true }));
+    await expect(owner.mutation(api.meetings.record, { ...payload, id, expectedRegisterVersion: swapped.version })).rejects.toThrow(/meeting changed/i);
+    const fresh = await read();
+    await owner.mutation(api.meetings.record, { ...payload, id, attendanceData: fresh.attendanceData, expectedRegisterVersion: fresh.version });
+    expect(await t.run(ctx => ctx.db.get(row!._id))).toMatchObject({ person_id: ids.outsider, arrived_late: true, left_early: true });
+  });
+
+  it("tracks a pending roster and freezes it on completion", async () => {
+    const { as, ids } = await fixture();
+    const owner = as("owner");
+    const create = { ...details, request_id: "pending", program_id: ids.a, markComplete: false, attendanceData: [] };
+    const { _id: id } = await owner.mutation(api.meetings.record, create);
+    expect((await owner.mutation(api.meetings.record, create))._id).toBe(id);
+    const read = () => owner.query(api.meetings.getForEdit, { id });
+    const initial = await read();
+    expect(initial.expectedIds).toEqual([ids.regular]);
+    const roster = (memberIds: typeof ids.regular[]) => owner.mutation(api.meetingPrograms.syncPeople, {
+      programId: ids.a, leaderIds: [ids.leaderA], memberIds,
+    });
+    await roster([ids.outsider]);
+    const complete = { ...details, program_id: ids.a, id, attendanceData: [] };
+    await expect(owner.mutation(api.meetings.record, { ...complete, expectedRegisterVersion: initial.version })).rejects.toThrow(/changed/);
+    const latest = await read();
+    expect(latest.expectedIds).toEqual([ids.outsider]);
+    await owner.mutation(api.meetings.record, { ...complete, expectedRegisterVersion: latest.version });
+    const completed = await read();
+    await roster([ids.regular]);
+    expect(await read()).toMatchObject({ version: completed.version, expectedIds: [ids.outsider] });
+  });
+
+  it("protects a new absence note from an older leader draft without revealing it", async () => {
+    const { as, ids } = await fixture();
+    const owner = as("owner"), leader = as("a");
+    const payload = { ...details, program_id: ids.a, attendanceData: [{ person_id: ids.regular, status: "excused" }] };
+    const { _id: id } = await owner.mutation(api.meetings.record, { ...payload, notes: "Private meeting note" });
+    const read = () => leader.query(api.meetings.getForEdit, { id });
+    await expect(as("b").query(api.meetings.getForEdit, { id })).rejects.toThrow(/unavailable/i);
+    const draft = await read();
+    await owner.mutation(api.meetingFollowUps.setAbsenceReason, { meetingId: id, personId: ids.regular, absenceReason: "Private reason" });
+    const latest = await read();
+    expect(JSON.stringify(latest)).not.toMatch(/Private|absence_reason|gave_tithe|notes/);
+    expect(latest.attendanceData).toMatchObject([{ person_id: ids.regular, status: "excused" }]);
+    await expect(leader.mutation(api.meetings.record, {
+      ...payload, id, expectedRegisterVersion: draft.version, attendanceData: [{ person_id: ids.regular }],
+    })).rejects.toThrow(/meeting changed/);
+    await leader.mutation(api.meetings.record, { ...payload, id, expectedRegisterVersion: latest.version });
+    expect((await owner.query(api.meetings.getAttendees, { meetingId: id }))[0].absence_reason).toBe("Private reason");
+    expect((await owner.query(api.meetings.getForEdit, { id })).meeting.notes).toBe("Private meeting note");
+  });
+
+  it("invalidates edits on metadata changes, cancellation and loss of access", async () => {
+    const { t, as, ids } = await fixture();
+    const owner = as("owner"), leader = as("a");
+    const payload = { ...details, program_id: ids.a, markComplete: false, attendanceData: [] };
+    const { _id: id } = await owner.mutation(api.meetings.record, payload);
+    const read = () => leader.query(api.meetings.getForEdit, { id });
+    const first = await read();
+    await owner.mutation(api.meetings.update, { id, unnamed_guests_count: 4, location: "Garden" });
+    await expect(leader.mutation(api.meetings.record, { ...payload, id, expectedRegisterVersion: first.version })).rejects.toThrow(/meeting changed/i);
+    const second = await read();
+    await owner.mutation(api.meetings.update, { id, status: "cancelled" });
+    await expect(leader.mutation(api.meetings.record, { ...payload, id, expectedRegisterVersion: second.version })).rejects.toThrow(/meeting changed/i);
+    const account = await t.run(ctx => ctx.db.query("crm_users").withIndex("by_external_auth_id",
+      q => q.eq("external_auth_id", "https://identity.example/|a")).unique());
+    await t.run(ctx => ctx.db.patch(account!._id, { status: "inactive" }));
+    await expect(read()).rejects.toThrow(/ACCOUNT_NOT_APPROVED/);
+    await expect(leader.mutation(api.meetings.record, { ...payload, id, expectedRegisterVersion: second.version })).rejects.toThrow(/ACCOUNT_NOT_APPROVED/);
+    expect(await t.run(ctx => ctx.db.get(id))).toMatchObject({ status: "cancelled", location: "Garden", unnamed_guests_count: 4 });
+  });
 });

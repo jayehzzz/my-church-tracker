@@ -77,7 +77,18 @@ const leaderMutations = new Set([
   "meetingPrograms:addGuest",
 ]);
 
-async function securedContext(ctx: QueryCtx | MutationCtx, user: Doc<"crm_users">, write: boolean, developmentSummary = false, outreachCreate = false, meetingAttendanceWrite = false, journeyOverview = false, visitEvidenceRead = false) {
+type AccessScope = {
+  write: boolean;
+  developmentSummary: boolean;
+  outreachCreate: boolean;
+  meetingAttendanceWrite: boolean;
+  journeyOverview: boolean;
+  visitEvidenceRead: boolean;
+  editMeetingId?: string;
+};
+
+async function securedContext(ctx: QueryCtx | MutationCtx, user: Doc<"crm_users">, scope: AccessScope) {
+  const { write, developmentSummary, outreachCreate, meetingAttendanceWrite, journeyOverview, visitEvidenceRead, editMeetingId } = scope;
   const admin = isAdmin(user);
   const assignments = user.person_id && !admin ? await ctx.db.query("follow_up_assignments")
     .withIndex("by_leader_status", q => q.eq("assigned_leader_id", user.person_id!).eq("status", "active")).collect() : [];
@@ -137,7 +148,15 @@ async function securedContext(ctx: QueryCtx | MutationCtx, user: Doc<"crm_users"
     growth_agreement_reviews: { ...linked, read: async (_, doc) => Boolean(user.can_view_confidential) && canRecord(doc) },
     attendance: { ...linked, modify: adminOnly.modify, insert: adminOnly.insert },
     meeting_attendance: {
-      read: async (_, doc) => canPerson(String(doc.person_id)),
+      read: async (_, doc) => {
+        if (canPerson(String(doc.person_id))) return true;
+        // A member may have left the leader's scope since this register was
+        // completed. Never offer a filtered subset as a replacement register.
+        if (editMeetingId === doc.meeting_id && canMeeting(editMeetingId)) {
+          throw new ConvexError("Ask an administrator to edit this meeting. You no longer have access to the full register.");
+        }
+        return false;
+      },
       modify: async (_, doc) => canMeeting(String(doc.meeting_id)) && canPerson(String(doc.person_id)),
       insert: async (_, doc) => canMeeting(String(doc.meeting_id)) && canPerson(String(doc.person_id)),
     },
@@ -329,7 +348,11 @@ function authenticateBuilder(builder: any, name: string, write: boolean) {
     const journeyOverview = name === "crm:getJourneyOverview";
     const meetingAttendanceWrite = ["meetings:record", "meetings:syncAttendance"].includes(name);
     const visitEvidenceRead = journeyOverview || ["attendance:getByService", "attendance:getByPerson"].includes(name);
-    const guardedContext = await securedContext(ctx, user, write, developmentSummary, outreachCreate, meetingAttendanceWrite, journeyOverview, visitEvidenceRead);
+    const editMeetingId = name === "meetings:getForEdit" || name === "meetings:record" ? input.id
+      : name === "meetings:syncAttendance" ? input.meetingId : undefined;
+    const guardedContext = await securedContext(ctx, user, {
+      write, developmentSummary, outreachCreate, meetingAttendanceWrite, journeyOverview, visitEvidenceRead, editMeetingId,
+    });
     authenticatedUsers.set(guardedContext, user);
     if (isAdmin(user)) attendanceContexts.add(guardedContext);
     if (developmentSummary) developmentSummaryContexts.add(guardedContext);
