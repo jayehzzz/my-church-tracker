@@ -2,8 +2,9 @@ import { developmentGatherings, developmentPresent } from "../src/lib/utils/deve
 import { queryFor, mutationFor, authenticatedUser, forbidden, isAdmin, canViewGiving } from "./lib/security";
 
 import { v } from "convex/values";
-import type { Id } from "./_generated/dataModel";
-import { changeInvitation } from "./lib/guestInvitations";
+import type { Doc, Id } from "./_generated/dataModel";
+import { personGatherings, reconcilePerson } from "./lib/attendanceWorkflow";
+import { changeInvitation, reconcileGuestInvitations } from "./lib/guestInvitations";
 import {
     assertDate,
     canonicalMemberStatus,
@@ -393,6 +394,40 @@ async function mergeSafety(ctx: any, sourceId: any, targetId: any) {
     if (hasSame(sourceReferences.attendance, targetReferences.attendance, (row) => String(row.service_id))) {
         conflicts.push("Both records have attendance for the same service.");
     }
+    // Derived first-timer flags can be rebuilt. Contradictory confirmations require review.
+    const confirmedFirst = (row: Doc<"attendance_visit_evidence">) => row.kind === "explicit_first_visit";
+    if (sourceReferences.visitEvidence.some(confirmedFirst) && targetReferences.visitEvidence.some(confirmedFirst)) {
+        conflicts.push("Both records have a confirmed first visit. Review the visit evidence before merging.");
+    }
+    // reconcilePerson acts on the first welcome it finds. Creation order
+    // cannot decide whether an open task supersedes earlier welcome history.
+    const isWelcome = (task: Doc<"follow_up_tasks">) => task.automation_key === "attendance_welcome";
+    const sourceWelcomes = sourceReferences.tasks.filter(isWelcome);
+    const targetWelcomes = targetReferences.tasks.filter(isWelcome);
+    if (sourceWelcomes.length && targetWelcomes.length &&
+        [...sourceWelcomes, ...targetWelcomes].some(task => task.status === "open")) {
+        conflicts.push("Both records have welcome history. Review the open welcome task before merging.");
+    }
+
+    // Decide before moving rows, identically for preview and commit. An absence
+    // or cancelled meeting is history, but is not evidence of a visit.
+    let reconcileAttendance = (sourceReferences.attendance.length > 0 || sourceReferences.meetingAttendance.length > 0)
+        && (await personGatherings(ctx, sourceId)).length > 0;
+    if (!reconcileAttendance && sourceReferences.commitments.length) {
+        // The check-in may already belong to the retained person. Leave the
+        // final decision about ambiguous gatherings to reconcilePerson.
+        const events = await personGatherings(ctx, targetId);
+        reconcileAttendance = sourceReferences.commitments.some((c: Doc<"gathering_commitments">) =>
+            c.response === "yes" && !c.entered_in_error && c.resolution !== "cancelled" &&
+            events.some(event => event.date === c.gathering_date &&
+                (event.type === c.gathering_type || (event.sunday && c.gathering_type === "sunday_service"))));
+    }
+    // canFollowUp permits closed profiles. Replaying attendance could overwrite
+    // a deliberate closure and schedule a welcome, even with no open tasks.
+    if (reconcileAttendance && (target.pipeline_stage === "closed" || source.pipeline_stage === "closed")) {
+        conflicts.push("Follow-up is closed on one record. Review the closure before merging attendance.");
+    }
+
     if (hasSame(sourceReferences.meetingAttendance, targetReferences.meetingAttendance, (row) => String(row.meeting_id))) {
         conflicts.push("Both records have attendance for the same meeting.");
     }
@@ -442,6 +477,7 @@ async function mergeSafety(ctx: any, sourceId: any, targetId: any) {
         source,
         target,
         sourceReferences,
+        reconcileAttendance,
         assignmentsCreatedBySource,
         tasksCreatedBySource,
         tasksCompletedBySource,
@@ -543,7 +579,18 @@ export const mergeReviewed = mutationFor("people:mergeReviewed")({
             merged_into_id: args.targetId,
             updated_at: now,
         });
-        await ctx.db.patch(args.targetId, { updated_at: now });
+        if (review.reconcileAttendance) {
+            // Rebuild once, after invitations, commitments and welcome tasks
+            // all belong to the same person. This also timestamps the target.
+            await reconcilePerson(ctx, args.targetId);
+        } else {
+            // The retained person may already have checked in. Moving only
+            // an invitation must not replay follow-up or reset manual data.
+            if (refs.guestInvitations.length) {
+                await reconcileGuestInvitations(ctx, args.targetId, await personGatherings(ctx, args.targetId));
+            }
+            await ctx.db.patch(args.targetId, { updated_at: now });
+        }
         return { sourceId: args.sourceId, targetId: args.targetId, archived: true };
     },
 });
