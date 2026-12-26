@@ -208,6 +208,45 @@ describe("public backend boundaries", () => {
     expect(await as("owner").query(api.people.getById, { id: ids.assigned })).toHaveProperty("notes", "Confidential pastoral note");
   });
 
+  it("keeps profile task history operational without disclosing care outcomes", async () => {
+    const { as, ids, t } = await fixture();
+    const visit = await as("pastoral").mutation(api.visitations.create, {
+      person_id: ids.assigned, source_task_id: ids.task, visit_date: "2026-09-06",
+      outcome: "fixture_care_result", follow_up_required: true, follow_up_date: "2026-09-10",
+    });
+    const call = await t.run(ctx => ctx.db.insert("follow_up_tasks", {
+      person_id: ids.assigned, assigned_leader_id: ids.leaderPerson, task_type: "follow_up",
+      status: "open", priority: "normal", due_date: "2026-09-07", created_at: now, updated_at: now,
+    }));
+    await as("leader").mutation(api.crm.completeTask, {
+      taskId: call, outcome: "no_response", followUpDate: "2026-09-07", skipAutomaticNextTask: true,
+    });
+
+    const profileFor = (name: string) => as(name).query(api.crm.getContactProfile, { personId: ids.assigned });
+    const permitted = await profileFor("pastoral");
+    expect(permitted.tasks.find(task => task._id === ids.task)).toHaveProperty("outcome", "fixture_care_result");
+    expect(permitted.tasks.find(task => task._id === visit!.next_task_id)).toHaveProperty("source_visitation_id", visit!._id);
+
+    await t.run(ctx => ctx.db.patch(ids.users.pastoral, { can_view_confidential: false }));
+    for (const name of ["leader", "admin", "pastoral"]) {
+      const profile = await profileFor(name);
+      const completed = profile.tasks.find(task => task._id === ids.task);
+      expect(completed).toMatchObject({ status: "completed", assigned_leader_id: ids.leaderPerson });
+      expect(completed).not.toHaveProperty("outcome");
+      const next = profile.tasks.find(task => task._id === visit!.next_task_id);
+      expect(next).toMatchObject({ status: "open", task_type: "member_care", due_date: "2026-09-10" });
+      expect(next).not.toHaveProperty("source_visitation_id");
+      expect(JSON.stringify(profile)).not.toContain("fixture_care_result");
+      expect(profile.tasks.find(task => task._id === call)).toHaveProperty("outcome", "no_response");
+      expect(profile.follow_ups).toContainEqual(expect.objectContaining({ source_task_id: call, outcome: "no_response" }));
+    }
+
+    // A care status still identifies older history without a visit link.
+    const careRow = permitted.follow_ups.find(row => row.source_task_id === ids.task)!;
+    await t.run(ctx => ctx.db.patch(careRow._id, { source_visitation_id: undefined }));
+    expect(JSON.stringify(await profileFor("leader"))).not.toContain("fixture_care_result");
+  });
+
   it("records the session actor and cannot forge completion/creation attribution", async () => {
     const { as, ids, t } = await fixture();
     await as("pastoral").mutation(api.crm.completeTask, {
