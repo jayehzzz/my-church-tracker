@@ -95,6 +95,73 @@ describe("operational CRM behaviour", () => {
     expect([first.created, retry.created]).toEqual([1, 0]);
   });
 
+  it("hides stale quarterly work from leaders and frees capacity without deleting any tasks", async () => {
+    const { t, ids, owner } = await fixture();
+    await t.run(async ctx => {
+      await ctx.db.insert("crm_users", {
+        external_auth_id: "https://fixture.example|leader", person_id: ids.owner, role: "leader",
+        status: "active", can_view_confidential: false, created_at: stamp, updated_at: stamp,
+      });
+      for (let i = 0; i < 11; i++) {
+        const person_id = await ctx.db.insert("people", {
+          first_name: "Former", last_name: String(i), member_status: "guest", contact_date: "2025-01-01",
+          created_at: stamp, updated_at: stamp,
+        });
+        await ctx.db.insert("follow_up_assignments", {
+          person_id, assigned_leader_id: ids.owner, status: "active", assigned_at: stamp, created_at: stamp, updated_at: stamp,
+        });
+      }
+    });
+    const leader = t.withIdentity({ tokenIdentifier: "https://fixture.example|leader", issuer: "https://fixture.example", subject: "leader" });
+    const run = () => t.mutation(internal.crm.runQuarterlyReengagement, { asOfDate: "2026-09-05" });
+    expect(await run()).toMatchObject({ created: 10, waiting: 2 });
+    expect((await leader.query(api.crm.getDashboard, { serviceDate: "2026-09-06" })).tasks).toHaveLength(10);
+    expect(await run()).toMatchObject({ created: 0, waiting: 2 });
+    const original = await t.run(ctx => ctx.db.query("follow_up_tasks").collect());
+    await t.run(async ctx => {
+      for (const task of original) await ctx.db.patch(task.person_id, { pipeline_stage: "closed" });
+    });
+    const stale = original[0];
+    const dashboard = await leader.query(api.crm.getDashboard, { serviceDate: "2026-09-06" });
+    expect(dashboard.open_tasks).toEqual([]);
+    expect(dashboard.team_stats[0]).toMatchObject({ open_tasks: 0, overdue_tasks: 0 });
+    expect(dashboard.contacts.find(p => p._id === stale.person_id)?.next_task).toBeNull();
+    expect((await leader.query(api.crm.getContactProfile, { personId: stale.person_id })).tasks).toEqual([]);
+    expect((await leader.query(api.meetingPrograms.getLeaderWorkspace, {})).tasks).toEqual([]);
+    expect(await leader.query(api.notifications.getFeed, {})).toEqual([]);
+    expect((await owner.query(api.crm.getAssignmentDirectory, {})).find(p => p._id === stale.person_id)?.open_follow_up_count).toBe(0);
+    await expect(leader.mutation(api.crm.completeTask, { taskId: stale._id, outcome: "no_response" })).rejects.toThrow(/closed/i);
+    expect(await run()).toMatchObject({ created: 2, waiting: 0 });
+    expect((await run()).created).toBe(0);
+    expect((await leader.query(api.crm.getDashboard, { serviceDate: "2026-09-06" })).tasks).toHaveLength(2);
+    expect(await t.run(ctx => Promise.all(original.map(task => ctx.db.get(task._id))))).toEqual(original);
+  });
+
+  it("keeps unrelated care and independent work when closing outreach", async () => {
+    const { t, ids, owner } = await fixture();
+    const create = (taskType: "follow_up" | "member_care" | "visitation" | "other") => owner.mutation(api.crm.createTask, {
+      personId: ids.contact, assignedLeaderId: ids.owner, dueDate: "2026-09-05", taskType,
+    });
+    const source = await create("follow_up");
+    const others = [await create("member_care"), await create("visitation"), await create("other")];
+    await owner.mutation(api.crm.completeTask, {
+      taskId: source!._id, outcome: "not_interested", closeContact: true, closeReason: "moved_away",
+    });
+    const dashboard = await owner.query(api.crm.getDashboard, { serviceDate: "2026-09-06" });
+    expect(dashboard.open_tasks.map(task => task._id).sort()).toEqual(others.map(task => task!._id).sort());
+    expect(await t.run(ctx => Promise.all(others.map(task => ctx.db.get(task!._id))))).toEqual(others);
+  });
+
+  it.each([{ pipeline_stage: "closed" }, { contact_category: "do_not_contact" }])(
+    "does not let a leftover resume date override %o", async restriction => {
+      const { t, ids, owner } = await fixture();
+      await owner.mutation(api.crm.moveToLater, { personId: ids.contact, resumeDate: "2026-09-06" });
+      await t.run(ctx => ctx.db.patch(ids.contact, restriction));
+      expect((await t.mutation(internal.crm.runQuarterlyReengagement, { asOfDate: "2026-09-06" })).created).toBe(0);
+      expect(await t.run(ctx => ctx.db.get(ids.contact))).toMatchObject({ ...restriction, is_paused: true });
+    },
+  );
+
   it("still creates one Later review on the chosen resume date", async () => {
     const { t, ids, owner } = await fixture();
     await owner.mutation(api.crm.moveToLater, { personId: ids.contact, resumeDate: "2026-09-06" });
@@ -105,6 +172,8 @@ describe("operational CRM behaviour", () => {
     expect(await t.run((ctx) => ctx.db.query("follow_up_tasks").unique())).toMatchObject({
       person_id: ids.contact, automation_key: "later_review", due_date: "2026-09-06",
     });
+    expect((await owner.query(api.crm.getDashboard, { serviceDate: "2026-09-06" })).tasks)
+      .toMatchObject([{ automation_key: "later_review" }]);
   });
 
   it("builds live alerts from saved work rather than sample notifications", async () => {

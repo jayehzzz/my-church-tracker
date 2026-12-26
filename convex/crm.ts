@@ -1,7 +1,7 @@
 import { isCompletedService } from "../src/lib/utils/reportingMetrics.js";
 import { sundayConfirmationRows, latestSundayCommitments, sundayResponseVersion } from "../src/lib/services/sundayConfirmationLogic.js";
 import { candidates, selectGathering, setActualAttendance, reconcilePerson, present } from "./lib/attendanceWorkflow";
-import { canDiscoverOutreach, cancelPendingOutreach, requireFollowUpAllowed, isDelegatedFollowUpTask } from "./lib/contactPolicy";
+import { availableTasks, canDiscoverOutreach, canOfferTask, cancelPendingOutreach, requireFollowUpAllowed, isDelegatedFollowUpTask } from "./lib/contactPolicy";
 import { authenticatedUser, managesAttendance, isAdmin, forbidden } from "./lib/security";
 import { expectedGuestsForSunday } from "./lib/guestInvitations";
 import { extendGuestForecast } from "../src/lib/services/expectedGuestLogic.js";
@@ -434,13 +434,14 @@ async function synchronizeQuarterlyReengagement(ctx: MutationCtx, asOfDate = tod
         activeAssignments
             .sort((a, b) => a.assigned_at.localeCompare(b.assigned_at))
             .forEach((assignment) => ownerByPerson.set(assignment.person_id, assignment.assigned_leader_id));
+        const activeTasks = await availableTasks(ctx, openTasks, allPeople);
         const peopleWithOpenTasks = new Set(
-            openTasks.map((task) => task.person_id),
+            activeTasks.map((task) => task.person_id),
         );
 
         const createdTaskIds: Array<Id<"follow_up_tasks">> = [];
         const activeQuarterlyByLeader = new Map<Id<"people">, number>();
-        openTasks
+        activeTasks
             .filter((task) => task.automation_key === "quarterly_reengagement")
             .forEach((task) => {
                 activeQuarterlyByLeader.set(
@@ -450,7 +451,7 @@ async function synchronizeQuarterlyReengagement(ctx: MutationCtx, asOfDate = tod
             });
         let waiting = 0;
         for (const person of allPeople) {
-            if (person.contact_category === "do_not_contact" || person.member_status === "archived") continue;
+            if (person.pipeline_stage === "closed" || person.contact_category === "do_not_contact" || person.member_status === "archived") continue;
             const ownerId = ownerByPerson.get(person._id);
             if (person.is_paused === true) {
                 if (
@@ -573,7 +574,6 @@ export const getDashboard = queryFor("crm:getDashboard")({
         ]);
         const sundayCommitmentRows = allSundayCommitments.filter(row => row.gathering_date === serviceDate);
         const sundayCommitments = latestSundayCommitments(sundayCommitmentRows);
-        const allTasks = [...openTasks, ...completedTasks];
         const [followUpGroups, commitmentGroups] = await Promise.all([
             Promise.all(contactPeople.map((person) => ctx.db.query("follow_ups").withIndex("by_contact", (q) => q.eq("contact_id", person._id)).collect())),
             Promise.all(contactPeople.map((person) => ctx.db.query("gathering_commitments").withIndex("by_person", (q) => q.eq("person_id", person._id)).collect())),
@@ -597,6 +597,7 @@ export const getDashboard = queryFor("crm:getDashboard")({
         }
 
         const peopleById = new Map(allPeople.map((person) => [person._id, person]));
+        const allTasks = [...openTasks.filter(task => canOfferTask(task, peopleById.get(task.person_id))), ...completedTasks];
         const leaders = allPeople.filter((person) => person.member_status === "leader");
         const activeAssignments = allAssignments.filter((assignment) => assignment.status === "active");
         const ownerByPerson = new Map(
@@ -889,7 +890,8 @@ export const getDashboard = queryFor("crm:getDashboard")({
             const missedPromises = sundayPromises.filter((commitment) => commitment.resolution === "no_show");
             const overdueTasks = leaderTasks.filter((task) => task.status === "open" && Boolean(task.due_date) && task.due_date < todayDate);
             const seriousPeople = assignedPeople.filter((person) => person.is_serious);
-            const withoutNextAction = assignedPeople.filter((person) => !leaderTasks.some((task) => task.status === "open" && task.person_id === person._id));
+            const withoutNextAction = assignedPeople.filter((person) => person.pipeline_stage !== "closed"
+                && !leaderTasks.some((task) => task.status === "open" && task.person_id === person._id));
             const evidencePerson = (id: Id<"people">) => {
                 const person = peopleById.get(id);
                 return person ? { person_id: id, person_name: personName(person) } : { person_id: id, person_name: "Person unavailable" };
@@ -1291,6 +1293,7 @@ export const getContactProfile = queryFor("crm:getContactProfile")({
                 assigned_leader: leaderById.get(activeAssignment.assigned_leader_id) ?? null,
             } : null,
             tasks: tasks
+                .filter(task => canOfferTask(task, person))
                 .map((task) => ({
                     ...task,
                     assigned_leader: leaderById.get(task.assigned_leader_id) ?? null,
@@ -1337,7 +1340,7 @@ export const getAssignmentDirectory = queryFor("crm:getAssignmentDirectory")({
         const owners = new Map(assignments.sort((a,b) => a.assigned_at.localeCompare(b.assigned_at) || a._creationTime - b._creationTime).map(row => [row.person_id, row]));
         const names = new Map(people.map(row => [row._id, personName(row)]));
         const taskCounts = new Map<Id<"people">, number>();
-        for (const task of tasks) {
+        for (const task of await availableTasks(ctx, tasks, people)) {
             if (isDelegatedFollowUpTask(task)) taskCounts.set(task.person_id, (taskCounts.get(task.person_id) ?? 0) + 1);
         }
         return people.filter(row => row.member_status !== "archived").map(row => {
@@ -1469,6 +1472,7 @@ export const completeTask = mutationFor("crm:completeTask")({
             contact_category: person.contact_category,
         };
         requireFollowUpAllowed(person);
+        if (!canOfferTask(task, person)) throw new Error("This automated follow-up is closed or no longer available.");
         const completedById = args.completedById ?? args.leaderId ?? task.assigned_leader_id;
         await requireLeader(ctx, completedById);
         const now = isoNow();
@@ -1596,7 +1600,7 @@ export const completeTask = mutationFor("crm:completeTask")({
                 .withIndex("by_person_status", (q) => q.eq("person_id", person._id).eq("status", "open"))
                 .collect();
             for (const openTask of openTasks) {
-                if (openTask._id === args.taskId) continue;
+                if (openTask._id === args.taskId || !isDelegatedFollowUpTask(openTask)) continue;
                 cancelledTaskIds.push(openTask._id);
                 await ctx.db.patch(openTask._id, {
                     status: "cancelled",
