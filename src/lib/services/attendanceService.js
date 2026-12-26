@@ -30,7 +30,7 @@ export async function getAll() {
   }
 
   try {
-    const data = await withTimeout(client.query(api.attendance.getAll), 3500);
+    const data = await withTimeout(client.query(api.attendance.getRegisterRows), 3500);
     return { data: data ? data.map(mapDoc) : [], error: null };
   } catch (error) {
     return isDemoMode() ? { data: mockAttendance.map(mapDoc), error: null } : { data: null, error };

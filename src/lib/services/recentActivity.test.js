@@ -26,7 +26,7 @@ describe("Dashboard Recent Activity and Person Profile Resolution", () => {
             .sort((a, b) => a.service_date.localeCompare(b.service_date));
         const service = completedSundayServices.at(-1);
 
-        const individual = await dashboardService.getAttendanceChartData({
+        const { chart: individual } = await dashboardService.getDashboardOverview({
             startDate: service.service_date,
             endDate: service.service_date,
             label: "Selected Sunday",
@@ -34,7 +34,7 @@ describe("Dashboard Recent Activity and Person Profile Resolution", () => {
         expect(individual.data).toHaveLength(1);
         expect(individual.data[0].id).toBe(service.id || service._id);
 
-        const aggregate = await dashboardService.getAttendanceChartData({
+        const { chart: aggregate } = await dashboardService.getDashboardOverview({
             startDate: completedSundayServices[0].service_date,
             endDate: completedSundayServices.at(-1).service_date,
             label: "Long range",

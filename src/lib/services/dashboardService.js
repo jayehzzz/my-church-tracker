@@ -1,3 +1,4 @@
+import { isCompletedService } from "$lib/utils/reportingMetrics.js";
 import { getJourneyOverview } from "./followUpCrmService.js";
 import { roundedAverage } from '$lib/utils/comparisonMetrics.js';
 /**
@@ -49,11 +50,6 @@ function previousRange(dateRange) {
   };
 }
 
-function isCompleted(item, field) {
-  const value = item?.[field];
-  return !value || value <= todayISO();
-}
-
 function isSundayService(service) {
   const type = String(service?.service_type || "").toLowerCase();
   return type === "sunday" || type.includes("sunday");
@@ -63,11 +59,6 @@ function attendanceCount(service) {
   if (Number(service?.total_attendance) > 0) return Number(service.total_attendance);
   if (Number(service?.attendance_count) > 0) return Number(service.attendance_count);
   return Array.isArray(service?.individuals) ? service.individuals.length : 0;
-}
-
-function averageAttendance(services) {
-  if (!services.length) return 0;
-  return roundedAverage(services.reduce((sum, service) => sum + attendanceCount(service), 0), services.length);
 }
 
 function percentChange(current, previous) {
@@ -83,9 +74,7 @@ export async function getDashboardKPIs(dateRange) {
   const prior = previousRange(dateRange);
   const hasRange = dateRange?.startDate && dateRange?.endDate;
 
-  const [membersResult, leadersResult, currentResult, previousResult, attendanceResult, peopleResult, journeyResult] = await Promise.all([
-    peopleService.getByStatus("member"),
-    peopleService.getByStatus("leader"),
+  const [currentResult, previousResult, attendanceResult, peopleResult, journeyResult] = await Promise.all([
     hasRange
       ? servicesService.getByDateRange(dateRange.startDate, dateRange.endDate)
       : servicesService.getAll(),
@@ -97,9 +86,9 @@ export async function getDashboardKPIs(dateRange) {
     getJourneyOverview(),
   ]);
 
-  for (const result of [membersResult, leadersResult, currentResult, previousResult, attendanceResult, peopleResult, journeyResult]) if (result.error) throw result.error;
-  const currentServices = (currentResult.data || []).filter((service) => isCompleted(service, "service_date"));
-  const previousServices = (previousResult.data || []).filter((service) => isCompleted(service, "service_date"));
+  for (const result of [currentResult, previousResult, attendanceResult, peopleResult, journeyResult]) if (result.error) throw result.error;
+  const currentServices = (currentResult.data || []).filter((service) => isCompletedService(service));
+  const previousServices = (previousResult.data || []).filter((service) => isCompletedService(service));
   const currentSundays = currentServices.filter(isSundayService);
   const previousSundays = previousServices.filter(isSundayService);
   const attendanceRows = attendanceResult.data || [];
@@ -123,11 +112,11 @@ export async function getDashboardKPIs(dateRange) {
   const previousFirstTimers = firstPeopleFor(previousServices).length;
   const salvations = currentSummary.decisions;
   const previousSalvations = previousSummary.decisions;
-  const churchFamily = new Set([...(membersResult.data || []), ...(leadersResult.data || [])].map(person => String(person._id || person.id))).size;
+  const members = allPeople.filter(person => person.member_status === "member" || person.member_status === "leader");
 
   return {
     periodLabel: formatPeriodLabel(dateRange),
-    sources: { firstTimerPeople, currentServices, currentSundays, attendanceRows, people: peopleResult.data || [], members: [...new Map([...(membersResult.data || []), ...(leadersResult.data || [])].map(person => [String(person._id || person.id), person])).values()] },
+    sources: { firstTimerPeople, currentServices, currentSundays, attendanceRows, people: allPeople, members },
     kpis: [
       {
         id: "attendance",
@@ -165,7 +154,7 @@ export async function getDashboardKPIs(dateRange) {
       {
         id: "family",
         title: "Church family",
-        value: churchFamily,
+        value: members.length,
         trend: null,
         format: "number",
         description: "Members, including leaders",
@@ -177,25 +166,17 @@ export async function getDashboardKPIs(dateRange) {
   };
 }
 
-/**
- * Returns weekly points for shorter periods and monthly points for longer
- * reports. Future service records are deliberately excluded.
- */
-export async function getAttendanceChartData(dateRange) {
+// Reuse this refresh's sources only. A later refresh (or a different user)
+// must always load fresh data. Only an empty period needs a fallback read.
+export async function getDashboardOverview(dateRange) {
+  const result = await getDashboardKPIs(dateRange);
+  const chart = await attendanceChart(dateRange, result.sources);
+  return { ...result, chart };
+}
+
+async function attendanceChart(dateRange, { currentServices, attendanceRows, people }) {
   const hasRange = dateRange?.startDate && dateRange?.endDate;
-  const [result, attendanceResult, peopleResult] = await Promise.all([
-    hasRange
-      ? servicesService.getByDateRange(dateRange.startDate, dateRange.endDate)
-      : servicesService.getAll(),
-    attendanceService.getAll(),
-    peopleService.getAll(),
-  ]);
-  if (result.error) throw result.error;
-  if (attendanceResult.error) throw attendanceResult.error;
-  if (peopleResult.error) throw peopleResult.error;
-  const attendanceRows = attendanceResult.data || [];
-  let services = (result.data || [])
-    .filter((service) => isCompleted(service, "service_date"))
+  let services = [...currentServices]
     .sort((a, b) => String(a.service_date).localeCompare(String(b.service_date)));
 
   let contextLabel = dateRange?.label || formatPeriodLabel(dateRange) || "All completed services";
@@ -205,7 +186,7 @@ export async function getAttendanceChartData(dateRange) {
     const allResult = await servicesService.getAll();
     if (allResult.error) throw allResult.error;
     services = (allResult.data || [])
-      .filter((service) => isCompleted(service, "service_date"))
+      .filter((service) => isCompletedService(service))
       .sort((a, b) => String(a.service_date).localeCompare(String(b.service_date)))
       .slice(-8);
     if (services.length) {
@@ -220,7 +201,7 @@ export async function getAttendanceChartData(dateRange) {
     contextLabel,
     isFallback,
     data: services.map((service) => {
-      const metrics = serviceAttendanceMetrics(service, attendanceRows, peopleResult.data || []);
+      const metrics = serviceAttendanceMetrics(service, attendanceRows, people);
       return {
         id: service._id || service.id || null,
         service,

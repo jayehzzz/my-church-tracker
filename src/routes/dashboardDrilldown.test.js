@@ -12,8 +12,8 @@ const services = [
   { id: 'sun-2', service_type: 'sunday_service', service_date: '2026-09-13', total_attendance: 12, guests_count: 2, sermon_topic: 'Second Sunday' },
 ];
 vi.mock('$lib/services/dashboardService.js', () => ({
-  getDashboardKPIs: async () => ({ kpis: [{ id: 'attendance', title: 'Avg attendance', value: 10 }, { id: 'firstTimers', title: 'First timers', value: 1 }], sources: { firstTimerPeople: [{ person: { id: 'first', first_name: 'Practice First Timer' }, events: [{ id: 'special', date: '2026-09-16', label: 'special service', service_type: 'special_service', confirmed_first_timer: false }] }],  currentSundays: services, currentServices: services, attendanceRows: [], people: [] } }),
-  getAttendanceChartData: async () => ({ data: services.map(service => ({ id: service.id, date: service.service_date, attendance: service.total_attendance, guests: service.guests_count, service })), contextLabel: 'September' }),
+  getDashboardOverview: async () => ({ kpis: [{ id: 'attendance', title: 'Avg attendance', value: 10 }, { id: 'firstTimers', title: 'First timers', value: 1 }], sources: { firstTimerPeople: [{ person: { id: 'first', first_name: 'Practice First Timer' }, events: [{ id: 'special', date: '2026-09-16', label: 'special service', service_type: 'special_service', confirmed_first_timer: false }] }],  currentSundays: services, currentServices: services, attendanceRows: [], people: [] },
+  chart: { data: services.map(service => ({ id: service.id, date: service.service_date, attendance: service.total_attendance, guests: service.guests_count, service })), contextLabel: 'September' } }),
   getRecentActivities: async () => [],
 }));
 vi.mock('$lib/services/followUpCrmService.js', () => ({

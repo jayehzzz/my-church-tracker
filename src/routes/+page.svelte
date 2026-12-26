@@ -171,9 +171,8 @@
     error = "";
     if (!pendingSnapshot) { drilldown = null; memberDrilldown = false; firstTimerDrilldown = false; }
     try {
-      const [kpiResult, chartResult, activities, crmResult] = await Promise.all([
-        dashboardService.getDashboardKPIs(range),
-        dashboardService.getAttendanceChartData(range),
+      const [kpiResult, activities, crmResult] = await Promise.all([
+        dashboardService.getDashboardOverview(range),
         dashboardService.getRecentActivities(50),
         getCrmDashboard(),
       ]);
@@ -181,7 +180,7 @@
       if (request !== dashboardRequest) return;
       kpiData = kpiResult.kpis || [];
       kpiSources = kpiResult.sources || null;
-      attendanceChart = chartResult || { data: [], contextLabel: range?.label || "Selected period" };
+      attendanceChart = kpiResult.chart || { data: [], contextLabel: range?.label || "Selected period" };
       recentActivities = activities || [];
       if (crmResult?.error || !crmResult?.data) {
         workspaceError = "The follow-up workspace could not be loaded.";
