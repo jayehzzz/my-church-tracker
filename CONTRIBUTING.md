@@ -13,7 +13,7 @@ This application is used to track church attendance, guest follow-up, and pastor
 
 ### Prerequisites
 
-- Node.js 24 recommended (matches CI in `.github/workflows/verify.yml`; Node 18+ supported)
+- Node.js 24 recommended (matches CI in `.github/workflows/verify.yml`; minimum 22.17)
 - npm and Git
 
 ### Quick start (no backend required)
@@ -21,27 +21,17 @@ This application is used to track church attendance, guest follow-up, and pastor
 ```bash
 git clone https://github.com/jayehzzz/my-church-tracker.git
 cd my-church-tracker
-npm install
+npm ci
+npm run dev:demo
 ```
 
-Create an untracked `.env.demo.local` (copying from `.env.example`) with:
-
-```env
-VITE_APP_ENV=development
-VITE_APP_MODE=demo
-```
-
-Then start the app:
-
-```bash
-npm run dev
-```
+Open the local address in the terminal and select **People**. The demo notice confirms you are using fictional records. Some actions are read-only. This command ignores local backend and sign-in settings without editing your files. Stop the server with Ctrl+C.
 
 For backend work against a non-production Convex development deployment, configure an untracked `.env.local` with `VITE_APP_MODE=live`, your development `VITE_CONVEX_URL`, and Auth0 settings.
 
 ## Verification before opening a PR
 
-`main` is branch-protected and requires the **Verify** workflow (`.github/workflows/verify.yml`) to pass before merge. Run the same checks locally:
+`main` is branch-protected and requires the **Verify** workflow (`.github/workflows/verify.yml`) to pass before merge. Run the full local check before submitting changes.
 
 ```bash
 npm run verify
@@ -53,7 +43,9 @@ This runs:
 - `npm run check:backend` — TypeScript check on `convex/tsconfig.json`
 - `npm run build` — SvelteKit production build
 
-For UI or workflow changes, also run:
+For quick edits to reporting calculations, `npm run watch:metrics` reruns the comparison metrics tests on changes. Keep the full verification step before submitting.
+
+GitHub runs the frontend tests once with coverage, alongside the backend, browser and build checks. Both jobs must pass. For UI or workflow changes, also run
 
 ```bash
 npm run test:e2e

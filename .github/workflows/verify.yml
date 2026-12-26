@@ -13,7 +13,19 @@ on:
     branches: [main]
 
 jobs:
-  application:
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:coverage
+
+  integration:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -25,7 +37,20 @@ jobs:
       - run: npm ci
       - run: npm run test:backend
       - run: npm run check:backend
-      - run: npm run test:coverage
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
       - run: npm run build
+
+  # Keep the required check on main. A skipped or failed dependency must fail it.
+  application:
+    needs: [frontend, integration]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require both jobs to pass
+        env:
+          FRONTEND: ${{ needs.frontend.result }}
+          INTEGRATION: ${{ needs.integration.result }}
+        run: |
+          test "$FRONTEND" = success && test "$INTEGRATION" = success

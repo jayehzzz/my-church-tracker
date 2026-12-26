@@ -1,7 +1,7 @@
-import '@testing-library/jest-dom'; 
+if (typeof Element !== 'undefined') await import('@testing-library/jest-dom');
 
 // JSDOM has no Web Animations API; finish Svelte transitions deterministically.
-if (!Element.prototype.animate) {
+if (typeof Element !== 'undefined' && !Element.prototype.animate) {
   Element.prototype.animate = function () {
     return {
       cancel() {}, finish() {}, play() {}, pause() {}, reverse() {},

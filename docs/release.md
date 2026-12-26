@@ -11,7 +11,8 @@ church data.
 2. Run `npm run test:unit`, `npm run test:backend`, `npm run check:backend`,
    `npm run test:coverage`, and `npm run build`. On pull requests and `main`,
    `.github/workflows/verify.yml` runs the frontend suite once with coverage.
-   Backend tests, backend type checking, browser tests and the build remain separate.
+   The backend tests, type check, browser tests and build run in parallel with
+   that job. The required `application` check fails unless both jobs succeed.
 3. Check the preview environment has `VITE_APP_ENV=staging`,
    `VITE_APP_MODE=live`, the isolated staging `VITE_CONVEX_URL`, and its own
    approved test accounts. Demo mode is development-only.

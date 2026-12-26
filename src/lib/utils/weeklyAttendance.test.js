@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { weeklyAttendanceStatus } from './weeklyAttendance.js';
 const now = new Date('2026-10-28T12:00:00Z');
