@@ -1,3 +1,4 @@
+import { sundayReliability } from "../src/lib/utils/sundayReliability.js";
 import { isCompletedService } from "../src/lib/utils/reportingMetrics.js";
 import { sundayConfirmationRows, latestSundayCommitments, sundayResponseVersion } from "../src/lib/services/sundayConfirmationLogic.js";
 import { candidates, selectGathering, setActualAttendance, reconcilePerson, present } from "./lib/attendanceWorkflow";
@@ -87,34 +88,6 @@ function isEvangelismContact(person: Doc<"people">) {
             !["member", "leader", "archived"].includes(person.member_status)
             && (person.entry_point === "evangelism" || Boolean(person.contact_date))
         );
-}
-
-function sundayReliability(commitments: Doc<"gathering_commitments">[]) {
-    const byDate = new Map<string, Doc<"gathering_commitments">>();
-    const resolutionRank: Record<string, number> = { pending: 0, cancelled: 1, no_show: 2, attended: 3 };
-    for (const commitment of commitments) {
-        if (commitment.entered_in_error || commitment.gathering_type !== "sunday_service" || commitment.response !== "yes") continue;
-        const current = byDate.get(commitment.gathering_date);
-        if (!current || (resolutionRank[commitment.resolution] ?? 0) > (resolutionRank[current.resolution] ?? 0)) {
-            byDate.set(commitment.gathering_date, commitment);
-        }
-    }
-    const rows = [...byDate.values()];
-    const attended = rows.filter((commitment) => commitment.resolution === "attended").length;
-    const missed = rows.filter((commitment) => commitment.resolution === "no_show").length;
-    const cancelled = rows.filter((commitment) => commitment.resolution === "cancelled").length;
-    const pending = rows.filter((commitment) => commitment.resolution === "pending").length;
-    const decided = attended + missed;
-    return {
-        expected: rows.length,
-        attended,
-        missed,
-        cancelled,
-        pending,
-        decided,
-        follow_through_rate: decided ? Math.round((attended / decided) * 100) : null,
-        repeated_misses: missed >= 2,
-    };
 }
 
 async function requirePerson(ctx: MutationCtx, personId: Id<"people">, label = "Person") {

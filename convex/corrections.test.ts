@@ -34,6 +34,10 @@ describe("follow-up corrections", () => {
     expect(again).toMatchObject({ response: "yes", resolution: "pending" });
     const error = await as("worker").mutation(api.corrections.correctCommitment, commitmentArgs(again, { enteredInError: true }));
     expect(error?.entered_in_error).toBe(true);
+    const profile = await as("owner").query(api.crm.getContactProfile, { personId: ids.person });
+    expect(profile.commitments).toMatchObject([{ entered_in_error: true }]);
+    expect(profile.sunday_reliability).toMatchObject({ expected: 0, cancelled: 0, follow_through_rate: null });
+    expect(profile.sunday_reliability).not.toHaveProperty("entries");
     expect(await as("owner").query(api.crm.getSundayCommitments, {})).toHaveLength(0);
     expect((await t.run(ctx => ctx.db.get(ids.person)))?.promises_made).toBe(0);
     expect((await t.run(ctx => ctx.db.get(ids.person)))?.pipeline_stage).not.toBe("promised");
