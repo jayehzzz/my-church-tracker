@@ -1,3 +1,4 @@
+import { calendarDate } from './dateUtils.js';
 import { getConvexHttpClient, isDemoMode } from '$lib/convex.js';
 import { api } from '../../../convex/_generated/api.js';
 import { formatJourneyStatus } from '$lib/services/peopleService.js';
@@ -113,7 +114,7 @@ export async function exportToCSV(data, filename, columns) {
  */
 export function formatDateForExport(date) {
     if (!date) return '';
-    const d = new Date(date);
+    const d = calendarDate(date);
     if (isNaN(d.getTime())) return '';
     return d.toLocaleDateString('en-US', {
         year: 'numeric',
