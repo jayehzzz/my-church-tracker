@@ -487,7 +487,7 @@ async function synchronizeQuarterlyReengagement(ctx: MutationCtx, asOfDate = tod
                 !isEvangelismContact(person)
                 || !ownerId
                 || peopleWithOpenTasks.has(person._id)
-                || ["do_not_contact", "wrong_number", "has_church"].includes(person.contact_category ?? "")
+                || !canDiscoverOutreach(person)
                 || lastContactDate > thresholdDate
             ) {
                 continue;

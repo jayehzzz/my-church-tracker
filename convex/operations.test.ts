@@ -64,6 +64,49 @@ describe("operational CRM behaviour", () => {
     expect(await t.run((ctx) => ctx.db.query("follow_up_tasks").collect())).toHaveLength(1);
   });
 
+  it("keeps closed outreach out of the 90-day queue while scheduling an eligible guest once", async () => {
+    const { t, ids, owner } = await fixture();
+    const closedId = await t.run((ctx) => ctx.db.insert("people", {
+      first_name: "Closed", last_name: "Guest", member_status: "guest",
+      contact_date: "2026-09-05", created_at: stamp, updated_at: stamp,
+    }));
+    const { task } = await owner.mutation(api.crm.assignContact, {
+      personId: closedId, assignedLeaderId: ids.owner, firstContactDueDate: "2026-09-05",
+    });
+    await owner.mutation(api.crm.completeTask, {
+      taskId: task!._id, followUpDate: "2026-09-05", outcome: "positive_conversation",
+      closeContact: true, closeReason: "moved_away", skipAutomaticNextTask: true,
+    });
+    expect(await t.run((ctx) => ctx.db.get(closedId))).toMatchObject({
+      pipeline_stage: "closed", is_paused: false,
+    });
+    await t.run((ctx) => ctx.db.patch(ids.contact, { last_follow_up_date: "2026-09-05" }));
+
+    const run = () => t.mutation(internal.crm.runQuarterlyReengagement, { asOfDate: "2026-12-04" });
+    const first = await run();
+    const retry = await run();
+    const tasks = await t.run((ctx) => ctx.db.query("follow_up_tasks").collect());
+    expect(tasks.filter((task) => task.status === "open")).toEqual([
+      expect.objectContaining({
+        person_id: ids.contact, assigned_leader_id: ids.owner,
+        automation_key: "quarterly_reengagement", due_date: "2026-12-04",
+      }),
+    ]);
+    expect([first.created, retry.created]).toEqual([1, 0]);
+  });
+
+  it("still creates one Later review on the chosen resume date", async () => {
+    const { t, ids, owner } = await fixture();
+    await owner.mutation(api.crm.moveToLater, { personId: ids.contact, resumeDate: "2026-09-06" });
+    const run = (asOfDate: string) => t.mutation(internal.crm.runQuarterlyReengagement, { asOfDate });
+    expect((await run("2026-09-05")).created).toBe(0);
+    expect((await run("2026-09-06")).created).toBe(1);
+    expect((await run("2026-09-06")).created).toBe(0);
+    expect(await t.run((ctx) => ctx.db.query("follow_up_tasks").unique())).toMatchObject({
+      person_id: ids.contact, automation_key: "later_review", due_date: "2026-09-06",
+    });
+  });
+
   it("builds live alerts from saved work rather than sample notifications", async () => {
     const { t, ids, owner } = await fixture();
     await t.run((ctx) => ctx.db.insert("follow_up_tasks", {
