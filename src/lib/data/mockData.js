@@ -32,8 +32,16 @@ const addDays = (d, days) => {
     res.setDate(res.getDate() + days);
     return res;
 };
-const randomInt = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
-const randomItem = (arr) => arr[Math.floor(Math.random() * arr.length)];
+// Deterministic PRNG so synthetic demo data and Vitest coverage stay reproducible across runs.
+let mockSeed = 0x20261228;
+const nextRandom = () => {
+    mockSeed = (mockSeed + 0x6D2B79F5) | 0;
+    let t = Math.imul(mockSeed ^ (mockSeed >>> 15), 1 | mockSeed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const randomInt = (min, max) => Math.floor(nextRandom() * (max - min + 1)) + min;
+const randomItem = (arr) => arr[Math.floor(nextRandom() * arr.length)];
 
 // ============================================
 // PEOPLE - 30 Comprehensive Member Profiles
@@ -785,10 +793,10 @@ const generateServicesData = () => {
 
         // Select tracked individuals from mockPeople
         const attendees = mockPeople.filter(p => {
-            if (p.activity_status === "regular") return Math.random() < 0.88;
-            if (p.activity_status === "irregular") return Math.random() < 0.45;
-            if (p.member_status === "guest") return Math.random() < 0.50;
-            return Math.random() < 0.10;
+            if (p.activity_status === "regular") return nextRandom() < 0.88;
+            if (p.activity_status === "irregular") return nextRandom() < 0.45;
+            if (p.member_status === "guest") return nextRandom() < 0.50;
+            return nextRandom() < 0.10;
         });
 
         const individualIds = attendees.map(p => p.id);
@@ -1162,7 +1170,7 @@ const generateVisitationsData = () => {
             "follow_up_needed",
         ];
         const outcome = randomItem(outcomes);
-        const needsFollowUp = outcome === "concerns_shared" || Math.random() < 0.25;
+        const needsFollowUp = outcome === "concerns_shared" || nextRandom() < 0.25;
 
         visitations.push({
             id: `v${idCounter++}`,

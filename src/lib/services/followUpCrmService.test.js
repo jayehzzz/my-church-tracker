@@ -197,40 +197,65 @@ describe("follow-up CRM service", () => {
   });
 
   it("handles batch assignment and quick log no answer", async () => {
-    const { batchAssignContacts, quickLogNoAnswer, resolveCommitment, getDashboard } = await import("./followUpCrmService.js");
+    const { batchAssignContacts, quickLogNoAnswer, getDashboard } = await import("./followUpCrmService.js");
+    await captureLocalEvangelismContact({
+      id: "local-batch-unassigned-1",
+      first_name: "Batch",
+      contact_date: "2026-09-01",
+      response: "responsive",
+    });
     const dashboard = await getDashboard();
     const leader = dashboard.data.leaders[0];
     const unassigned = dashboard.data.unassigned_contacts.slice(0, 2);
 
-    if (unassigned.length > 0) {
-      const ids = unassigned.map((p) => p._id || p.id);
-      const batchResult = await batchAssignContacts(ids, leader._id || leader.id, "2026-09-05");
-      expect(batchResult.error).toBeNull();
-      expect(batchResult.data).toHaveLength(ids.length);
+    expect(unassigned.length).toBeGreaterThan(0);
+    const ids = unassigned.map((p) => p._id || p.id);
+    const batchResult = await batchAssignContacts(ids, leader._id || leader.id, "2026-09-05");
+    expect(batchResult.error).toBeNull();
+    expect(batchResult.data).toHaveLength(ids.length);
 
-      const assignedTask = batchResult.data[0]?.task;
-      if (assignedTask) {
-        const quickLogResult = await quickLogNoAnswer(assignedTask._id, leader._id || leader.id);
-        expect(quickLogResult.error).toBeNull();
-        expect(quickLogResult.data.outcome).toBe("no_response");
-      }
-    }
+    const assignedTask = batchResult.data.find((item) => item?.task)?.task;
+    expect(assignedTask).toBeTruthy();
+    const quickLogResult = await quickLogNoAnswer(assignedTask._id, leader._id || leader.id);
+    expect(quickLogResult.error).toBeNull();
+    expect(quickLogResult.data.outcome).toBe("no_response");
   });
 
   it("does not create or alter a follow-up task when a Sunday commitment is resolved as no_show", async () => {
-    const { resolveCommitment, getDashboard } = await import("./followUpCrmService.js");
-    const dashboard = await getDashboard();
-    const commitment = dashboard.data.sunday_commitments.find((c) => c.resolution === "pending" || !c.resolution);
-    if (commitment) {
-      const before = dashboard.data.tasks.filter((task) => String(task.person_id) === String(commitment.person_id)).map(task => task._id || task.id);
-      const result = await resolveCommitment(commitment._id || commitment.id, "no_show");
-      expect(result.error).toBeNull();
-      expect(result.data.resolution).toBe("no_show");
-
-      const refreshed = await getDashboard();
-      expect(refreshed.data.tasks.filter((task) => String(task.person_id) === String(commitment.person_id)).map(task => task._id || task.id)).toEqual(before);
-      expect(refreshed.data.sunday_missed_history.some(row => String(row.person_id) === String(commitment.person_id))).toBe(true);
+    const { assignContact, completeTask, resolveCommitment, getDashboard } = await import("./followUpCrmService.js");
+    let dashboard = await getDashboard();
+    let commitment = dashboard.data.sunday_commitments.find((c) => c.resolution === "pending" || !c.resolution);
+    if (!commitment) {
+      const leaderId = dashboard.data.leaders[0]._id || dashboard.data.leaders[0].id;
+      const contactId = "local-sunday-noshow-fixture";
+      await captureLocalEvangelismContact({
+        id: contactId,
+        first_name: "Sunday",
+        contact_date: "2026-09-01",
+        response: "responsive",
+      });
+      const assigned = await assignContact(contactId, leaderId, "2026-09-02");
+      await completeTask(assigned.data.task._id, {
+        leaderId,
+        outcome: "promised_to_come",
+        gatheringType: "sunday_service",
+        gatheringDate: dashboard.data.attendance_forecast.service_date,
+        attendanceResponse: "yes",
+        skipAutomaticNextTask: true,
+      });
+      dashboard = await getDashboard();
+      commitment = dashboard.data.sunday_commitments.find((c) => String(c.person_id) === contactId);
     }
+
+    expect(commitment).toBeTruthy();
+    const before = dashboard.data.tasks.filter((task) => String(task.person_id) === String(commitment.person_id)).map(task => task._id || task.id);
+    const result = await resolveCommitment(commitment._id || commitment.id, "no_show");
+    expect(result.error).toBeNull();
+    expect(result.data.resolution).toBe("no_show");
+
+    const refreshed = await getDashboard();
+    expect(refreshed.data.tasks.filter((task) => String(task.person_id) === String(commitment.person_id)).map(task => task._id || task.id)).toEqual(before);
+    expect(refreshed.data.sunday_missed_history.some(row => String(row.person_id) === String(commitment.person_id))).toBe(true);
   });
   it("preserves restrictions and cancels only outreach when an existing contact opts out", async () => {
     const { assignContact, getContactProfile, reactivateContact } = await import("./followUpCrmService.js");
