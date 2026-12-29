@@ -8,7 +8,7 @@
 
 > **An open-source, data-driven church operations dashboard for tracking service attendance, first-time guests, pastoral follow-up, and community care.**
 
-[Getting Started](#-getting-started) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [License](LICENSE)
+[Getting Started](#-getting-started) · [Self-Hosted Setup](docs/self-hosted-setup.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security Policy](SECURITY.md) · [License](LICENSE)
 
 ---
 
@@ -100,6 +100,8 @@ deployment; production release requires separately configured Vercel and Convex
 production environments. Local development never deploys or releases production.
 
 ### Hosting your own church on Vercel
+
+For the full multi-church walkthrough (environment variables, Convex schema/index deployment, Auth0 setup, bootstrapping the first owner, and backup rules), see the [Self-Hosted Multi-Church Setup Guide](docs/self-hosted-setup.md).
 
 Use separate Convex deployments for Practice and Live. Set both public pins in
 **both** Vercel environments before building. Set `VITE_REHEARSAL_CONVEX_URL` to

@@ -60,6 +60,7 @@ deployment; explicit development demo mode uses browser-local example data.
 | [**Filter System**](./13-filter-system.md) | How the global filtering system works |
 | [**Glossary**](./14-glossary.md) | Key terms and concepts explained |
 | [**Meetings & Attendance**](./15-meetings-attendance.md) | Programme setup, rosters, meeting occurrences, and attendance tracking |
+| [**Self-Hosted Setup**](./self-hosted-setup.md) | Independent multi-church hosting across Convex, Auth0, and Vercel |
 | [**Recovery**](./recovery.md) | Convex backups, isolated restore rehearsals, and service-photo recovery |
 
 ---
